@@ -9,3 +9,4 @@ pedalboard==0.9.26
 pillow==13.0.0
 scipy==1.18.1
 soundfile==0.14.0
+colour-science==0.4.7

@@ -11,6 +11,7 @@ from scipy.ndimage import distance_transform_edt
 from textures import write
 from preview import movie
 from rift_layers import RiftLayers, plate
+from fire_layers import FireLayers, PEAK, haze
 
 SPELL = "00_konsole_summon"
 GUTTER = 4
@@ -73,19 +74,32 @@ def flipbook(folder, out, name, grid, tile):
         )
 
     layers = RiftLayers(size) if name == "rift_vortex" else None
+    thermal = name in ("fire_plume", "fire_burst")
+    if thermal:
+        layers = FireLayers(name, size)
+        info["temperature_kelvin_range"] = [800, 6500]
     prev = None
     for i in range(n):
         p = read(folder, name, i + 1)
-        a, light, hdr = layers.compose(p, i + 1) if layers else plate(p)
+        if thermal:
+            a, light, hdr, temperature = layers.compose(p, i + 1)
+        else:
+            a, light, hdr = layers.compose(p, i + 1) if layers else plate(p)
         if a.shape != (size, size):
             raise ValueError(f"{name} frame {i} wrong dimensions")
         light = np.minimum(dilate(light, a), a[..., None])
         for c in range(6):
             light[..., c] = cv2.GaussianBlur(light[..., c], (3, 3), 0.65)
         light = np.minimum(light, a[..., None])
+        if name == "fire_embers":
+            # Band-limit the hairline fissures at tile resolution. Normalize
+            # by filtered coverage to keep silhouettes premultiplied.
+            soft = cv2.GaussianBlur(a, (5, 5), 0.70)
+            hdr = cv2.GaussianBlur(hdr, (5, 5), 0.70) * (a / np.maximum(soft, 1e-6))[..., None]
         hdr = dilate(hdr, a)
         put("rlt_a", i, np.dstack((light[..., :3], a)))
-        put("bbf_e", i, np.dstack((light[..., 3:], hdr.max(axis=2))))
+        scalar = temperature if thermal else hdr.max(axis=2)
+        put("bbf_e", i, np.dstack((light[..., 3:], scalar)))
         put("emissive_hdr", i, hdr)
         luma = 0.52 * a + 0.48 * np.log1p(hdr.max(axis=2)) / np.log(16.0)
         gray = (luma.clip(0, 1) * 255).astype("u1")
@@ -94,7 +108,7 @@ def flipbook(folder, out, name, grid, tile):
             mv[cv2.dilate(prev, np.ones((9, 9), "u1")) < 2] = 0
             put("mv", i - 1, mv)
         prev = gray
-    peak = 11.5 if name == "rift_vortex" else 8.5
+    peak = PEAK.get(name, 11.5 if name == "rift_vortex" else 8.5)
     info["hdr_peak_radiance"] = peak
     scale = float(atlas["emissive_hdr"].max())
     displacement = float(abs(atlas["mv"]).max())
@@ -104,7 +118,8 @@ def flipbook(folder, out, name, grid, tile):
     atlas["mv"] *= 0.5 / displacement
     atlas["mv"] += 0.5
     atlas["emissive_hdr"] *= peak / scale
-    atlas["bbf_e"][..., 3] /= scale
+    if not thermal:
+        atlas["bbf_e"][..., 3] /= scale
     for key, bc in [("rlt_a", 7), ("bbf_e", 7), ("emissive_hdr", 6), ("mv", 5)]:
         save(out, name, info, key, bc, atlas.pop(key))
     return info
@@ -155,19 +170,21 @@ def pbr(folder, out, size):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tier", choices=["preview", "hero"], required=True)
-    parser.add_argument("--seed", type=int, default=4201)
+    parser.add_argument("--spell", choices=[SPELL, "01_fire"], default=SPELL)
+    parser.add_argument("--seed", type=int)
     parser.add_argument("--in-dir", type=Path, required=True)
     args = parser.parse_args()
     cv2.setNumThreads(6)
     folder = args.in_dir
-    out = Path("assets") / SPELL
+    fire = args.spell == "01_fire"
+    out = Path("assets") / args.spell
     factor = 2 if args.tier == "hero" else 1
     noise = Path("assets/common/blue_noise_256.ktx2")
     manifest = dict(
         schema_version=1,
-        spell_id=SPELL,
+        spell_id=args.spell,
         tier=args.tier,
-        seed=args.seed,
+        seed=args.seed if args.seed is not None else (4301 if fire else 4201),
         color_space="linear_rec709",
         normal_y_convention="opengl_y_up",
         premultiplied_alpha=True,
@@ -175,10 +192,28 @@ def main():
         audio_manifest="audio/audio_manifest.json",
         common_sha256={noise.name: hashlib.sha256(noise.read_bytes()).hexdigest()},
     )
-    for name, grid in [("spark_embers", 4), ("rift_vortex", 8)]:
+    sequences = (
+        [("fire_embers", 4), ("fire_burst", 8), ("fire_plume", 8)]
+        if fire
+        else [("spark_embers", 4), ("rift_vortex", 8)]
+    )
+    for name, grid in sequences:
         manifest["flipbooks"][name] = flipbook(folder, out, name, grid, grid * 32 * factor)
-    manifest["pbr_sets"] = pbr(folder, out, 1024 * factor)
-    movie(folder)
+    if fire:
+        from gen_blackbody_lut import generate
+
+        manifest["lut"] = {"blackbody_lut": generate(out)}
+        height = read(folder, "heat_haze_normal")["Emission"][..., 0]
+        size = 512 * factor
+        if height.shape != (size, size):
+            raise ValueError("Heat haze dimensions disagree with tier")
+        info = dict(resolution_px=[size, size], files={}, sha256={})
+        save(out, "heat_haze", info, "normal", 5, haze(height))
+        manifest["pbr_sets"] = {"heat_haze": info}
+        movie(folder, "fire_burst")
+    else:
+        manifest["pbr_sets"] = pbr(folder, out, 1024 * factor)
+        movie(folder)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 

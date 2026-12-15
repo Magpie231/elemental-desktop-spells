@@ -118,41 +118,9 @@ def burn():
     bpy.ops.mesh.primitive_plane_add(size=2.2, rotation=(pi / 2, 0, 0))
     tree, bs = material(bpy.context.object)
 
-    def node(kind, *values):
-        n = tree.nodes.new("ShaderNode" + kind)
-        for socket, v in zip(n.inputs, values):
-            if isinstance(v, bpy.types.NodeSocket):
-                tree.links.new(v, socket)
-            else:
-                socket.default_value = v
-        return n
+    from periodic import periodic_field
 
-    def math(op, *xs):
-        n = node("Math", *xs)
-        n.operation = op
-        return n.outputs[0]
-
-    uv = node("SeparateXYZ", node("TexCoord").outputs["UV"])
-    u, v = [math("MULTIPLY", uv.outputs[i], tau) for i in (0, 1)]
-
-    # The two circles form a periodic 4D noise domain. Stretch the noise
-    # along Z without a discontinuity at either side of the texture.
-    def fbm(a, b, sx, sy, detail, roughness):
-        n = node("TexNoise")
-        n.noise_dimensions = "4D"
-        n.inputs["Scale"].default_value = 1
-        n.inputs["Detail"].default_value = detail
-        n.inputs["Roughness"].default_value = roughness
-        vec = node(
-            "CombineXYZ",
-            math("MULTIPLY", sx, math("COSINE", a)),
-            math("MULTIPLY", sx, math("SINE", a)),
-            math("MULTIPLY", sy, math("COSINE", b)),
-        )
-        tree.links.new(vec.outputs[0], n.inputs["Vector"])
-        tree.links.new(math("MULTIPLY", sy, math("SINE", b)), n.inputs["W"])
-        return n.outputs["Fac"]
-
+    node, math, uv, u, v, fbm = periodic_field(tree)
     curl = fbm(u, v, 1.55, 0.84, 6, 0.64)
     warped = math("ADD", u, math("MULTIPLY", 0.58, curl))
     blade = fbm(warped, v, 4.8, 0.79, 7, 0.56)
@@ -253,7 +221,9 @@ def keystone():
         for j in range(8):
             angle = tau * j / 8
             r = radius * (0.73 if j % 2 else 1)
-            verts.append((0.076 * r * cos(angle), depth + 0.004 * (j % 2), 0.126 * r * sin(angle)))
+            verts.append(
+                (0.076 * r * cos(angle), depth + 0.004 * (j % 2), 0.126 * r * sin(angle))
+            )
     for j in range(8):
         a, b = j + 1, (j + 1) % 8 + 1
         faces += [(0, a, b), (a, a + 8, b + 8), (a, b + 8, b)]

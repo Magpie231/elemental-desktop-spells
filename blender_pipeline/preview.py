@@ -10,8 +10,9 @@ import numpy as np
 from rift_layers import RiftLayers
 
 
-def movie(folder):
-    path = folder / "rift_preview.mp4"
+def movie(folder, name="rift_vortex"):
+    fire = name == "fire_burst"
+    path = folder / ("fire_burst_preview.mp4" if fire else "rift_preview.mp4")
     cmd = [
         "ffmpeg",
         "-loglevel",
@@ -40,14 +41,20 @@ def movie(folder):
     layers = None
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as ff:
         for i in range(1, 65):
-            f = OpenEXR.File(str(folder / f"rift_vortex_{i:03}.exr"))
+            f = OpenEXR.File(str(folder / f"{name}_{i:03}.exr"))
             passes = {k: v.pixels.astype("f") for p in f.parts for k, v in p.channels.items()}
             if layers is None:
-                layers = RiftLayers(len(passes["Bake.Combined"]))
-            _, light, hdr = layers.compose(
-                {k.removeprefix("Bake."): v for k, v in passes.items()}, i
-            )
-            rgb = hdr + light.sum(axis=2, keepdims=True) * [0.055, 0.042, 0.105]
+                size = len(passes["Bake.Combined"])
+                if fire:
+                    from fire_layers import FireLayers
+
+                    layers = FireLayers(name, size)
+                else:
+                    layers = RiftLayers(size)
+            frame = {k.removeprefix("Bake."): v for k, v in passes.items()}
+            _, light, hdr = layers.compose(frame, i)[:3]
+            tint = [0.145, 0.076, 0.035] if fire else [0.055, 0.042, 0.105]
+            rgb = hdr + light.sum(axis=2, keepdims=True) * tint
             rgb = cv2.resize(np.maximum(rgb, 0.0), (384, 384), interpolation=cv2.INTER_AREA)
             ff.stdin.write((255 * (rgb / (1 + rgb)) ** (1 / 2.2)).astype("uint8").tobytes())
     if ff.returncode:

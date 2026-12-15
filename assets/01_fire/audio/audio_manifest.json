@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "spell_id": "01_fire",
+  "tier": "preview",
+  "seed": 4301,
+  "sample_rate_hz": 48000,
+  "bit_depth": 24,
+  "loudness_standard": "EBU_R128",
+  "target_lufs": -14.0,
+  "true_peak_dbtp": -1.0,
+  "rtpc_defaults": {
+    "velocity_px_s_min": 150.0,
+    "velocity_px_s_max": 3200.0,
+    "pitch_shift_semitones_range": [
+      -2.0,
+      3.0
+    ],
+    "lpf_cutoff_hz_range": [
+      400.0,
+      18000.0
+    ],
+    "pan_range": [
+      -0.75,
+      0.75
+    ],
+    "haas_delay_max_ms": 12.0,
+    "round_robin_micro_pitch_pct": 5.0,
+    "round_robin_env_jitter_ms": 8.0,
+    "inhibitor_fade_out_ms": 50.0
+  },
+  "stems": {
+    "onset": [
+      {
+        "file": "onset_01.wav",
+        "channels": 1,
+        "duration_sec": 0.45,
+        "integrated_lufs": -14.0,
+        "true_peak_dbtp": -1.4,
+        "sha256": "07ede6f4234852f09c3a4779ee2c0079a847ad409612e0a47432e03db8a0ec04",
+        "attack_ms": 0.375
+      },
+      {
+        "file": "onset_02.wav",
+        "channels": 1,
+        "duration_sec": 0.45,
+        "integrated_lufs": -14.0,
+        "true_peak_dbtp": -1.6,
+        "sha256": "51bdf53f0fe8edd6ca9b3a118163f4e9b627717e569f779688436bc7766400e6",
+        "attack_ms": 0.375
+      },
+      {
+        "file": "onset_03.wav",
+        "channels": 1,
+        "duration_sec": 0.45,
+        "integrated_lufs": -14.0,
+        "true_peak_dbtp": -3.1,
+        "sha256": "14f1d6f01eb0a59baae710594f5726cc5b547e5378544263444fca6a0ef28cd0",
+        "attack_ms": 0.3542
+      },
+      {
+        "file": "onset_04.wav",
+        "channels": 1,
+        "duration_sec": 0.45,
+        "integrated_lufs": -14.0,
+        "true_peak_dbtp": -2.2,
+        "sha256": "a50a44fe3b5da6595b79400b6bd613d116fbf6af140da4f55b18deb4cfde9dbc",
+        "attack_ms": 0.8542
+      }
+    ],
+    "sub_weight": {
+      "file": "sub_weight.wav",
+      "channels": 1,
+      "duration_sec": 0.9,
+      "integrated_lufs": -14.0,
+      "true_peak_dbtp": -2.8,
+      "sha256": "20ef08b231b324eb8aab0e4a01c5d0d420c3d37608b13fcb2c041545ffb08f2d",
+      "phase_correlation": 1.0
+    },
+    "loop_bed": {
+      "file": "loop_bed.wav",
+      "channels": 2,
+      "duration_sec": 2.4,
+      "integrated_lufs": -14.0,
+      "true_peak_dbtp": -2.7,
+      "sha256": "62f9c1a95adac897725d96c409308555d7c3888659f72b6a208f14613dceef0b",
+      "seamless_loop": true,
+      "loop_start_sample": 0,
+      "loop_end_sample": 115200,
+      "xfade_ms": 250.0
+    },
+    "accent_whoosh": {
+      "file": "accent_whoosh.wav",
+      "channels": 1,
+      "duration_sec": 0.35,
+      "integrated_lufs": -14.0,
+      "true_peak_dbtp": -2.8,
+      "sha256": "6a88bef2135a1d9ad2a1d8c818efd6b30c3bc2bc0afba2cb75f9219046ca2433"
+    },
+    "tail_decay": {
+      "file": "tail_decay.wav",
+      "channels": 2,
+      "duration_sec": 1.4,
+      "integrated_lufs": -14.5,
+      "true_peak_dbtp": -1.3,
+      "sha256": "1b513016c36b04a29de327753cbc5390c390ad3ef01c2d4c69fd2ebd9e047604"
+    }
+  }
+}

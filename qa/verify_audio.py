@@ -43,15 +43,16 @@ def loop_levels(x):
     return levels
 
 
-def check_body(x):
+def check_body(x, fire=False):
     for band, db in loop_levels(x).items():
-        check(db.min() > -38 and np.ptp(db) < 7, f"Loop dropout in {band}")
+        limit = 2.5 if fire and band == "100–700 Hz" else 7.0
+        check(db.min() > -38 and np.ptp(db) <= limit, f"Loop dropout in {band}")
         print(
             f"{band} window RMS {db.min():.2f} to {db.max():.2f} dBFS, spread {np.ptp(db):.2f} dB"
         )
 
 
-def verify(path, entry):
+def verify(path, entry, fire=False):
     verified(path, entry["sha256"])
     role = path.stem
     channels = 2 if role in ("loop_bed", "tail_decay") else 1
@@ -104,7 +105,7 @@ def verify(path, entry):
             and abs(x[0]).max() < 1e-4,
             "Loop seam",
         )
-        check_body(x)
+        check_body(x, fire)
     print(f"{role:15} {loud:5.1f} LUFS  {peak:5.1f} dBTP  below 100 Hz {low:.4%}")
     return x
 
@@ -126,12 +127,19 @@ def main():
     )
     stems = doc["stems"]
     hits = stems["onset"]
+    fire = doc["spell_id"] == "01_fire"
+    title = "Pyromancy" if fire else "Arcane Rift"
+    if fire:
+        check(len(hits) == 4, "Four ignition variants required")
+        check(abs(stems["sub_weight"]["duration_sec"] - 0.90) < 0.001, "Furnace duration")
     check(
         len(hits) in (3, 4) and len({h["sha256"] for h in hits}) == len(hits),
         "Round robin variants",
     )
     entries = {f"onset_{i:02}": v for i, v in enumerate(hits, 1)}
-    entries.update({k: stems[k] for k in ("sub_weight", "loop_bed", "accent_whoosh", "tail_decay")})
+    entries.update(
+        {k: stems[k] for k in ("sub_weight", "loop_bed", "accent_whoosh", "tail_decay")}
+    )
     check(
         {p.name for p in folder.glob("*.wav")} == {k + ".wav" for k in entries},
         "Unindexed/missing WAVs",
@@ -140,10 +148,12 @@ def main():
     fig, axes = plt.subplots(
         len(entries), 2, figsize=(12, 1.85 * len(entries)), layout="constrained"
     )
-    fig.suptitle("ARCANE RIFT     /     48 kHz    •    24-bit PCM     /     Waveform and spectrum")
+    fig.suptitle(
+        f"{title.upper()}     /     48 kHz    •    24-bit PCM     /     Waveform and spectrum"
+    )
     for (role, entry), (wave, spec) in zip(entries.items(), axes):
         check(entry["file"] == role + ".wav", role + " filename")
-        x = verify(folder / entry["file"], entry)
+        x = verify(folder / entry["file"], entry, fire)
         if role == "loop_bed":
             sustain, ax = plt.subplots(figsize=(10, 3.6), layout="constrained")
             for band, levels in loop_levels(x).items():
@@ -156,7 +166,7 @@ def main():
                 ylim=(-40, -16),
                 ylabel="RMS level (dBFS)",
                 xlabel="Loop time (s)",
-                title="Arcane Rift    /    Sustain through the splice    •    100 ms windows",
+                title=f"{title}    /    Sustain through the splice    •    100 ms windows",
             )
             ax.grid(alpha=0.15)
             ax.legend(ncol=4, loc="lower center", fontsize=9)

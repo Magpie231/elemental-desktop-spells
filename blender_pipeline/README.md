@@ -52,3 +52,32 @@ Use a separate [MMAudio](https://github.com/hkchengrex/MMAudio/tree/974010a026c7
 ## Optional licensed path
 
 For [Stable Audio](https://github.com/Stability-AI/stable-audio-3) Preview sources, set `STABLE_AUDIO_PYTHON` and replace `--local-mmaudio` with `--stable-preview`. For licensed Hero generation, omitting both `--local-mmaudio` and `--source-dir` invokes the medium model, [HunyuanVideo-Foley](https://github.com/Tencent-Hunyuan/HunyuanVideo-Foley) via `HUNYUAN_DIR`, `HUNYUAN_PYTHON` and `HUNYUAN_WEIGHTS`, and **four paid text requests** via `ELEVENLABS_API_KEY` to the [ElevenLabs sound effects API](https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert). External model outputs can vary.
+
+## Pyromancy · Sprint 1
+
+Use the environment above with the updated requirements, including Colour Science for integration against the CIE 1931 2° observer. This build uses the approved local MMAudio fallback for both tiers. Use a fresh directory per seed and tier.
+
+```sh
+set -e
+tier=preview
+out="blender_pipeline/cache/01_fire/$tier"
+for name in fire_burst fire_plume fire_embers heat_haze_normal
+do
+  blender -b --factory-startup --python-exit-code 1 -P "blender_pipeline/bake_$name.py" -- \
+    --tier "$tier" --seed 4301 --out-dir "$out"
+done
+python3 blender_pipeline/pack_assets.py --spell 01_fire --tier "$tier" --seed 4301 --in-dir "$out"
+mkdir -p qa/01_fire
+cp "$out/fire_burst_preview.mp4" qa/01_fire/
+python3 audio_pipeline/build_fire_audio.py --tier "$tier" --seed 4301 \
+  --video-ref qa/01_fire/fire_burst_preview.mp4
+python3 qa/verify_assets.py --spell 01_fire
+python3 qa/verify_audio.py --spell 01_fire
+python3 qa/test_fire.py
+```
+
+Set `tier=hero` for 128 samples, a 160-cell domain, 3× noise and doubled tile and haze dimensions. Both volume scripts also accept `--vdb-dir` with 64 centered, Z-up VDB files in frame order. Each volume has a separate simulation cache. When baking in parallel use separate working directories for Mantaflow's wavelet tile and gather the EXRs into the packer's input directory. The packer emits the LUT and converts the torus-mapped Cycles height pass into a wrapped OpenGL normal map. To regenerate only the lookup table, run `python3 blender_pipeline/gen_blackbody_lut.py` and repack before committing to update the manifest.
+
+The LUT samples 800–6500 K at 256 uniformly spaced temperatures. Four identical rows fit a BC6H block. Sample the center row at `u = (0.5 + 255 * temperature) / 256` with clamping. The volume `bbf_e.A` channel stores normalized artistic temperature calibrated from the integrated Cycles flame pass. It drives the LUT. The RGB atlas already contains premultiplied HDR emission. The cinder scalar is normalized peak emission. The renderer should spawn successive plume instances while channeling. These are finite sequences, so wrapping the last frame back to the first would restart ignition.
+
+Audio uses isolated combustion snaps, draft, roaring bed, whip, ember release and burst-conditioned Foley. The 72–34 Hz pressure drop is synthesized locally. For repeat mastering, supply the same nine dry WAV roles as above via `--source-dir`. Keep each tier's picture-conditioned Foley separate.

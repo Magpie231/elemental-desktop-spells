@@ -21,25 +21,27 @@ PBR = dict(albedo=7, normal=5, orm=7, emissive_hdr=6, thickness=4)
 
 def decode(data, bc, size, peak=None):
     check(data[:12] == b"\xabKTX 20\xbb\r\n\x1a\n", "KTX2 magic")
-    levels = size.bit_length() if bc else 1
+    width, height = (size, size) if isinstance(size, int) else size
+    levels = max(width, height).bit_length() if bc else 1
     check(
-        struct.unpack_from("<9I", data, 12) == (VK[bc], 1, size, size, 0, 0, 1, levels, 0),
+        struct.unpack_from("<9I", data, 12) == (VK[bc], 1, width, height, 0, 0, 1, levels, 0),
         "KTX2 format/dimensions/mips",
     )
     end = len(data)
     for level in range(levels):
         offset, length, raw = struct.unpack_from("<3Q", data, 80 + 24 * level)
-        n = size >> level
-        expected = ((n + 3) // 4) ** 2 * (8 if bc == 4 else 16) if bc else n * n
+        w, h = max(1, width >> level), max(1, height >> level)
+        expected = ((w + 3) // 4) * ((h + 3) // 4) * (8 if bc == 4 else 16) if bc else w * h
         check(
-            raw == length == expected and 80 + 24 * levels <= offset <= end - length, "Level bounds"
+            raw == length == expected and 80 + 24 * levels <= offset <= end - length,
+            "Level bounds",
         )
         end = offset
         payload = data[offset : offset + length]
         if not bc:
-            return np.frombuffer(payload, np.uint8).reshape(n, n)
-        shape = (max(n, 4),) * 2 + ((bc - 3,) if bc != 4 else ())
-        values = imagecodecs.bcn_decode(payload, bc, shape=shape)[:n, :n].astype("f")
+            return np.frombuffer(payload, np.uint8).reshape(h, w)
+        shape = (max(h, 4), max(w, 4)) + ((bc - 3,) if bc != 4 else ())
+        values = imagecodecs.bcn_decode(payload, bc, shape=shape)[:h, :w].astype("f")
         if bc == 6:
             check(
                 np.isfinite(values).all() and values.min() >= 0 and values.max() <= peak * 1.01,
@@ -56,7 +58,8 @@ def decode(data, bc, size, peak=None):
 
 def group(folder, key, info, formats, size):
     check(
-        set(info["files"]) == set(formats) and set(info["files"].values()) == set(info["sha256"]),
+        set(info["files"]) == set(formats)
+        and set(info["files"].values()) == set(info["sha256"]),
         "File inventory",
     )
     result = {}
@@ -89,7 +92,10 @@ def sheet(out, filename, tiles, cols, side, labels=None):
         img.paste(tile.resize((side, side), Image.Resampling.LANCZOS), (x, y))
         if labels:
             draw.text(
-                (x + 8, y + side + 4), labels[i], font=ImageFont.load_default(size=14), fill="white"
+                (x + 8, y + side + 4),
+                labels[i],
+                font=ImageFont.load_default(size=14),
+                fill="white",
             )
     img.save(out / (filename + ".png"))
 
@@ -122,7 +128,8 @@ def illumination(name, light, alpha):
     else:
         means = light[alpha > 0.85, 4:6].mean(axis=0, keepdims=True, dtype=np.float64)
     check(
-        np.all(means[:, 1] > means[:, 0] + 0.01), name + " front/back lighting reversed or hollow"
+        np.all(means[:, 1] > means[:, 0] + 0.01),
+        name + " front/back lighting reversed or hollow",
     )
     print(name, "back/front", means.round(4).tolist())
 
@@ -142,18 +149,26 @@ def flipbook(folder, out, proc, name, info, n, factor):
     maps = group(folder, name, info, FLIP, n * tile)
     for key, m in maps.items():
         frames = (
-            m.reshape(n, tile, n, tile, -1).transpose(0, 2, 1, 3, 4).reshape(n * n, tile, tile, -1)
+            m.reshape(n, tile, n, tile, -1)
+            .transpose(0, 2, 1, 3, 4)
+            .reshape(n * n, tile, tile, -1)
         )
         for t in (frames, frames.swapaxes(1, 2)):
             for edge in (t, t[:, ::-1]):
                 error = abs(edge[:, :g] - edge[:, g : g + 1])
-                check(error.mean() < 0.005 and error.max() < 0.12, f"{name} {key} gutter mismatch")
+                check(
+                    error.mean() < 0.005 and error.max() < 0.12, f"{name} {key} gutter mismatch"
+                )
         maps[key] = frames[:, g:-g, g:-g]
     a, b, hdr, mv = [maps[k] for k in FLIP]
     alpha = a[..., 3]
     light = np.concatenate((a[..., :3], b[..., :3]), axis=3)
     check(alpha.max() > 0.5 and (light.max(axis=(0, 1, 2)) > 0.01).all(), "Empty lights")
-    if factor == 2:
+    fire = name.startswith("fire_")
+    thermal = name in ("fire_plume", "fire_burst")
+    if fire:
+        verify_fire_book(name, info, alpha, light, b[..., 3], hdr)
+    elif factor == 2:
         illumination(name, light, alpha)
         if name == "rift_vortex":
             coverage = (alpha > 0.05).mean(axis=(1, 2))
@@ -166,10 +181,12 @@ def flipbook(folder, out, proc, name, info, n, factor):
             )
             check(coverage[45] > 0.1 and alpha[-1].max() < 0.01, "Rift sustain or fade")
     check(np.mean(light > alpha[..., None] + 0.05) < 0.001, "Unassociated lighting")
-    check(
-        np.percentile(abs(b[..., 3] - hdr.max(axis=3) / info["hdr_peak_radiance"]), 99.9) < 0.15,
-        "HDR/alpha misalignment",
-    )
+    if not thermal:
+        check(
+            np.percentile(abs(b[..., 3] - hdr.max(axis=3) / info["hdr_peak_radiance"]), 99.9)
+            < 0.15,
+            "HDR/alpha misalignment",
+        )
     flow = (mv * 2 - 1) * info["mv_max_displacement_px"]
     check(
         flow[alpha > 0.1].std() > 0.2 and abs(flow[-1]).max() < 0.2,
@@ -177,7 +194,17 @@ def flipbook(folder, out, proc, name, info, n, factor):
     )
     print(name, "decoded peak", hdr.max(), "active flow std", flow[alpha > 0.1].std())
     tint = np.array([0.05, 0.04, 0.09] if n == 8 else [0.35, 0.58, 0.84], dtype="f")
-    composite(out, name, proc, hdr + light.sum(axis=3, keepdims=True) * tint, alpha, n)
+    reflected = light.sum(axis=3, keepdims=True) * tint
+    if fire:
+        # Warm front/bottom bounce under cool skylight, retaining the soot silhouette.
+        reflected = light[..., [3, 5]].sum(axis=-1, keepdims=True) * np.array(
+            [0.24, 0.085, 0.028], "f"
+        )
+        reflected += light[..., 2:3] * np.array([0.08, 0.105, 0.18], "f")
+        reflected += light[..., [0, 1, 4]].sum(axis=-1, keepdims=True) * np.array(
+            [0.05, 0.033, 0.02], "f"
+        )
+    composite(out, name, proc, hdr + reflected, alpha, n)
     angle = np.arctan2(flow[..., 1], flow[..., 0])
     speed = np.linalg.norm(flow, axis=3)
     colors = [
@@ -199,6 +226,76 @@ def flipbook(folder, out, proc, name, info, n, factor):
     )
 
 
+def verify_fire_book(name, info, alpha, light, temp, hdr):
+    lo, hi = {"fire_plume": (12, 15), "fire_burst": (14, 16), "fire_embers": (10, 12)}[name]
+    check(lo <= hdr.max() <= hi, "Fire radiance")
+    check(max(alpha[:, [0, -1]].max(), alpha[:, :, [0, -1]].max()) < 0.01, "Clipped fire tile")
+    if name == "fire_embers":
+        illumination(name, light, alpha)
+        return
+    coverage = (alpha > 0.05).mean(axis=(1, 2))
+    burst = name == "fire_burst"
+    low, high = (0.70, 0.85) if burst else (0.65, 0.80)
+    print(name, f"peak coverage {coverage.max():.2%} at tile {coverage.argmax()}")
+    check(low <= coverage.max() <= high, "Volume framing")
+    check(info["temperature_kelvin_range"] == [800, 6500], "Temperature scale")
+    check(
+        temp.max() > 0.5 and np.mean(temp[hdr.max(axis=3) > 3]) > 0.15, "Cold or missing flame"
+    )
+    check((hdr.max(axis=3)[temp < 0.01] > 1).mean() < 0.001, "Heat/emission mismatch")
+    dense = alpha > 0.75
+    back, front = light[dense, 4:6].mean(axis=0, dtype=np.float64)
+    print(name, "dense back/front", round(back, 4), round(front, 4))
+    check(front > back, "Reversed volume lights")
+    if burst:
+        check(
+            temp[:17].max() > 0.8 and temp[49:].max() < 0.05 and alpha[-1].max() < 0.01,
+            "Burst timeline",
+        )
+    else:
+        check(np.all(hdr.max(axis=(1, 2, 3)) > 1), "Interrupted plume")
+
+
+def verify_fire_maps(folder, out, doc, proc, side):
+    lut = doc["lut"]["blackbody_lut"]
+    check(
+        lut["resolution_px"] == [256, 4] and lut["kelvin_range"] == [800, 6500], "Thermal LUT"
+    )
+    ramp = group(folder, "blackbody_lut", lut, {"blackbody_lut": 6}, (256, 4))["blackbody_lut"]
+    check(np.max(np.ptp(ramp, axis=0)) < 0.1 and ramp[0, 0].max() < 0.05, "LUT replication")
+    check(ramp[0, 32, 0] > 3 * ramp[0, 32, 1] and ramp[0, -1].min() > 14, "Thermal endpoints")
+    check(np.all(np.diff(ramp[0, :, 0]) > -0.15), "Inverted LUT")
+    color = ramp[0].copy()
+    proc.applyRGB(color)
+    chart = Image.new("RGB", (1088, 202), "#10131c")
+    draw = ImageDraw.Draw(chart)
+    font = ImageFont.load_default(size=16)
+    draw.text(
+        (32, 12),
+        "PYROMANCY    /    Blackbody emission    •    Linear Rec.709 through AgX",
+        font=font,
+    )
+    bar = Image.fromarray(np.rint(color.clip(0, 1)[None] * 255).astype("u1"))
+    chart.paste(bar.resize((1024, 96)), (32, 46))
+    for k in [800, 1800, 2400, 3200, 4200, 5500, 6500]:
+        x = 32 + 1023 * (k - 800) / 5700
+        draw.line((x, 142, x, 151), fill="white")
+        draw.text((x, 159), f"{k} K", font=font, anchor="mt")
+    chart.save(out / "blackbody_lut.png")
+    info = doc["pbr_sets"]["heat_haze"]
+    check(info["resolution_px"] == [side, side], "Heat haze resolution")
+    xy = group(folder, "heat_haze", info, {"normal": 5}, side)["normal"] * 2 - 1
+    check(xy.std() > 0.035 and np.max((xy**2).sum(axis=-1)) < 1, "Degenerate haze normal")
+    for axis in (0, 1):
+        normal = np.mean(abs(np.diff(xy, axis=axis)))
+        seam = np.mean(abs(xy.take(0, axis=axis) - xy.take(-1, axis=axis)))
+        print("Haze seam/interior", axis, round(float(seam / normal), 3))
+        check(seam < 1.7 * normal, "Heat haze seam")
+    z = np.sqrt(1 - (xy**2).sum(axis=-1))
+    normal = np.dstack((xy, z)) * 0.5 + 0.5
+    sheet(out, "heat_haze_normal", [np.tile(normal, (2, 2, 1))], 1, 1024)
+
+
 def main():
     folder, out, doc = load()
     proc = agx_processor()
@@ -212,6 +309,12 @@ def main():
     noise = folder.parent / "common/blue_noise_256.ktx2"
     noise_spectrum(decode(verified(noise, doc["common_sha256"][noise.name]), 0, 256))
     factor = 2 if doc["tier"] == "hero" else 1
+    if doc["spell_id"] == "01_fire":
+        for name, n in [("fire_plume", 8), ("fire_burst", 8), ("fire_embers", 4)]:
+            flipbook(folder, out, proc, name, doc["flipbooks"][name], n, factor)
+        verify_fire_maps(folder, out, doc, proc, 512 * factor)
+        print("PASS assets")
+        return
     for name, n in [("rift_vortex", 8), ("spark_embers", 4)]:
         flipbook(folder, out, proc, name, doc["flipbooks"][name], n, factor)
     size = 1024 * factor
@@ -227,7 +330,8 @@ def main():
         "rift_burn_mask"
     ]
     check(
-        abs(mask[..., 3] - abs(np.linspace(-1, 1, size))).mean() < 0.025, "Burn mask distance field"
+        abs(mask[..., 3] - abs(np.linspace(-1, 1, size))).mean() < 0.025,
+        "Burn mask distance field",
     )
     normal = maps["normal"] * 2 - 1
     z = np.sqrt(np.maximum(0, 1 - (normal**2).sum(axis=2)))
@@ -246,10 +350,14 @@ def main():
         dy = np.mean(abs(g[32:] - g[:-32]))
         check(dx > 1.35 * dy and dy > 0.01, "Burn field lost vertical grain")
         print(
-            "Spine roughness p5/p95", rough.round(3), "tear X/Y contrast", round(float(dx / dy), 3)
+            "Spine roughness p5/p95",
+            rough.round(3),
+            "tear X/Y contrast",
+            round(float(dx / dy), 3),
         )
     rgb = (
-        albedo[..., :3] * (0.65 + 0.5 * z - 0.32 * normal[..., 0] + 0.4 * normal[..., 1])[..., None]
+        albedo[..., :3]
+        * (0.65 + 0.5 * z - 0.32 * normal[..., 0] + 0.4 * normal[..., 1])[..., None]
         + maps["emissive_hdr"]
     )
     composite(out, "sigil_eight", proc, rgb[None], albedo[None, ..., 3], 1)

@@ -83,17 +83,21 @@ def pressure_layer(source, n):
     return body
 
 
-def shape(role, source, foley, body=None):
+def shape(role, source, foley, body=None, *, tail_seconds=1.15, cues=None):
     onset = role in ONSET
     bed = role == "loop_bed"
     wide = bed or role == "tail_decay"
-    seconds = {"loop_bed": 2.65, "tail_decay": 1.15, "accent_whoosh": 0.35}.get(role, 0.45)
+    seconds = {"loop_bed": 2.65, "tail_decay": tail_seconds, "accent_whoosh": 0.35}.get(
+        role, 0.45
+    )
     n = round(RATE * seconds)
     if len(source) < n:
         raise ValueError("Short source for " + role)
     peak = np.argmax(abs(source))
     start = (
-        min(max(peak - (120 if onset else n // 2), 0), len(source) - n) if not wide else RATE // 8
+        min(max(peak - (120 if onset else n // 2), 0), len(source) - n)
+        if not wide
+        else RATE // 8
     )
     x = source[start : start + n].copy()
     if len(x) != n:
@@ -106,7 +110,7 @@ def shape(role, source, foley, body=None):
         air = signal.sosfilt(signal.butter(4, 700, "highpass", fs=RATE, output="sos"), x)
         x = air + pressure_layer(body if body is not None else source, n)
     elif not onset:
-        offset = {"accent_whoosh": 8640, "tail_decay": 40800}[role]
+        offset = (cues or {"accent_whoosh": 8640, "tail_decay": 40800})[role]
         section = foley[offset : offset + n]
         x[: len(section)] += 0.28 * section / (np.std(section) + 1e-9)
     if onset:
@@ -131,7 +135,7 @@ def shape(role, source, foley, body=None):
     return x
 
 
-def master(role, a):
+def master(role, a, *, level_loop=None):
     for drive in [0.08, 0.22, 0.45, 0.8, 1.4, 2.5, 4.0]:
         if role == "sub_weight":
             x = a
@@ -147,6 +151,8 @@ def master(role, a):
                 x[240:] *= min(1, 0.95 * abs(x[:240]).max() / max(abs(x[240:]).max(), 1e-8))
             if role == "loop_bed":
                 x = loop(x)
+                if level_loop:
+                    x = level_loop(x)
             else:
                 x[-480:] *= np.linspace(1, 0, 480)[:, None]
         loud, peak = measure(x)
@@ -156,18 +162,18 @@ def master(role, a):
     raise ValueError(f"{role} exceeds true peak budget at target loudness")
 
 
-def build(folder, dest, tier, seed):
+def build(folder, dest, tier, seed, *, spell=SPELL, synth=sub, arrange=shape, level_loop=None):
     foley = dry(folder / "foley.wav")
     body = dry(folder / "body.wav") if (folder / "body.wav").is_file() else None
     stems = {"onset": []}
     dest.mkdir(parents=True, exist_ok=True)
     for role in ONSET + ["sub_weight", "loop_bed", "accent_whoosh", "tail_decay"]:
         a = (
-            sub()
+            synth()
             if role == "sub_weight"
-            else shape(role, dry(folder / (role + ".wav")), foley, body)
+            else arrange(role, dry(folder / (role + ".wav")), foley, body)
         )
-        x = master(role, a)
+        x = master(role, a, level_loop=level_loop)
         path = dest / (role + ".wav")
         sf.write(path, x, RATE, subtype="PCM_24")
         samples, _ = sf.read(path, always_2d=True)
@@ -194,7 +200,7 @@ def build(folder, dest, tier, seed):
             )
     doc = dict(
         schema_version=1,
-        spell_id=SPELL,
+        spell_id=spell,
         tier=tier,
         seed=seed,
         sample_rate_hz=RATE,
@@ -213,7 +219,9 @@ def main():
     p.add_argument("--tier", required=True, choices=["preview", "hero"])
     p.add_argument("--seed", type=int, default=4201)
     p.add_argument("--video-ref", type=Path)
-    p.add_argument("--source-dir", type=Path, help="Reuse isolated dry WAVs, including foley.wav")
+    p.add_argument(
+        "--source-dir", type=Path, help="Reuse isolated dry WAVs, including foley.wav"
+    )
     p.add_argument("--out-dir", type=Path, default=Path("assets") / SPELL / "audio")
     p.add_argument(
         "--stable-preview",

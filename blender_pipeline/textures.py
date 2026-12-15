@@ -10,7 +10,12 @@ import imagecodecs
 import ispc_texcomp as ispc
 import numpy as np
 
-FORMATS = {4: "BC4_UNORM_BLOCK", 5: "BC5_UNORM_BLOCK", 6: "BC6H_UFLOAT_BLOCK", 7: "BC7_UNORM_BLOCK"}
+FORMATS = {
+    4: "BC4_UNORM_BLOCK",
+    5: "BC5_UNORM_BLOCK",
+    6: "BC6H_UFLOAT_BLOCK",
+    7: "BC7_UNORM_BLOCK",
+}
 
 
 def hdr_blocks(pixels, limit):
@@ -35,7 +40,9 @@ def hdr_blocks(pixels, limit):
         block = np.ascontiguousarray(rows[todo] * np.float16(gain))
         surface = ispc.RGBASurface(block.tobytes(), 4, len(block) * 4, 32)
         raw = ispc.compress_blocks_bc6h(surface, ispc.BC6HEncSettings.from_profile(profile))
-        decoded = imagecodecs.bcn_decode(raw, 6, shape=(len(block) * 4, 4, 3)).reshape(-1, 4, 4, 3)
+        decoded = imagecodecs.bcn_decode(raw, 6, shape=(len(block) * 4, 4, 3)).reshape(
+            -1, 4, 4, 3
+        )
         result[todo] = np.frombuffer(raw, "u1").reshape(-1, 16)
         todo = todo[decoded.max(axis=(1, 2, 3)) > limit * 1.005]
         if not len(todo):
@@ -56,7 +63,9 @@ def encode_strip(image, bc, limit):
         pixels.tobytes(), pixels.shape[1], pixels.shape[0], pixels.strides[0]
     )
     if bc == 7:
-        return ispc.compress_blocks_bc7(surface, ispc.BC7EncSettings.from_profile("alpha_basic"))
+        return ispc.compress_blocks_bc7(
+            surface, ispc.BC7EncSettings.from_profile("alpha_basic")
+        )
     return (ispc.compress_blocks_bc5 if bc == 5 else ispc.compress_blocks_bc4)(surface)
 
 
@@ -71,7 +80,7 @@ def encode(image, bc, limit):
 
 
 def write(path, data, bc=None):
-    size = len(data)
+    height, width = data.shape[:2]
     limit = float(data.max())
     with tempfile.TemporaryDirectory() as tmp:
         levels = []
@@ -79,11 +88,14 @@ def write(path, data, bc=None):
             raw = Path(tmp) / str(len(levels))
             raw.write_bytes(encode(data, bc, limit) if bc else data.tobytes())
             levels.append(raw)
-            if bc is None or len(data) == 1:
+            if bc is None or data.shape[:2] == (1, 1):
                 break
             # Tile dimensions are powers of two. Box filtering stays within each
             # tile until one texel per tile. Shaders must clamp LOD before that.
-            data = cv2.resize(data, (len(data) // 2,) * 2, interpolation=cv2.INTER_AREA)
+            h, w = data.shape[:2]
+            data = cv2.resize(
+                data, (max(w // 2, 1), max(h // 2, 1)), interpolation=cv2.INTER_AREA
+            )
             if data.ndim == 2:
                 data = data[..., None]
         path.parent.mkdir(exist_ok=True, parents=True)
@@ -95,9 +107,9 @@ def write(path, data, bc=None):
                 "--format",
                 FORMATS.get(bc, "R8_UNORM"),
                 "--width",
-                str(size),
+                str(width),
                 "--height",
-                str(size),
+                str(height),
                 "--levels",
                 str(len(levels)),
                 *levels,

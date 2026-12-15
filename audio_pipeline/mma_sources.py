@@ -42,7 +42,12 @@ def run(args):
     )
     flow = FlowMatching(min_sigma=0, inference_mode="euler", num_steps=25)
     args.out.mkdir(parents=True, exist_ok=True)
-    for index, (role, prompt) in enumerate(PROMPTS.items()):
+    prompts = PROMPTS
+    if args.spell == "01_fire":
+        from fire_prompts import PROMPTS as prompts
+    for index, (role, prompt) in enumerate(prompts.items()):
+        if args.dry_only and role == "foley":
+            continue
         if args.body_only and role != "body":
             continue
         if args.foley_only and role != "foley":
@@ -80,7 +85,11 @@ if __name__ == "__main__":
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--video", type=Path, required=True)
     p.add_argument("--seed", type=int, required=True)
+    p.add_argument(
+        "--spell", choices=["00_konsole_summon", "01_fire"], default="00_konsole_summon"
+    )
     roles = p.add_mutually_exclusive_group()
+    roles.add_argument("--dry-only", action="store_true")
     roles.add_argument("--foley-only", action="store_true")
     roles.add_argument("--body-only", action="store_true")
     run(p.parse_args())
