@@ -160,6 +160,19 @@ else
     [ "$linked" = 2 ] || echo "replay_gesture: could not link spell-daemon's audio ports; capture.mp4 will be silent" >&2
 fi
 
+sleeps() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sleeps"])' "$runtime/overlay_telemetry.json" 2>/dev/null || echo 0; }
+wait_asleep() {  # $1 = sleep count before the cast
+    for _ in $(seq 80); do
+        [ "$(sleeps)" -gt "$1" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+contention() { python3 -c 'import glob,json
+busy = [int(open(p).read()) for p in glob.glob("/sys/class/drm/card*/device/gpu_busy_percent")]
+print(json.dumps({"load_average_1min": float(open("/proc/loadavg").read().split()[0]), "gpu_busy_percent": max(busy) if busy else None}))'; }
+contention >"$work/contention_before.json"
+sleeps_before=$(sleeps)
 "$ctl" replay --seed "$seed" --json >"$work/replay.json" &
 replay_pid=$!
 # RTPC snapshots while the gesture is being drawn and the spell plays.
@@ -172,17 +185,17 @@ wait "$replay_pid" || die "the replay did not produce a cast: $(cat "$work/repla
 status >"$work/status_cast.json"
 # Let the spell play out and the overlay go back to sleep (it writes its
 # telemetry when it does).
-sleep 1.6
-for _ in $(seq 40); do
-    python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["state"] == "asleep" else 1)' "$runtime/overlay_telemetry.json" 2>/dev/null && break
-    sleep 0.1
-done
+wait_asleep "$sleeps_before" || die "spell-overlay did not go back to sleep after the cast"
+# Keep recording to the end of the audio tail.
+sleep 0.6
 kill -INT "$recorder" 2>/dev/null || true
 wait "$recorder" 2>/dev/null || true
 recorder=""
 cp "$runtime/overlay_telemetry.json" "$work/overlay.json"
 
 # --- idle ---------------------------------------------------------------------
+for _ in $(seq 60); do [ "$(status | field audio.stream)" != '"running"' ] && break; sleep 0.1; done
+status >"$work/status_idle.json"
 idle_cpu0=$(( $(cpu_ticks "$daemon_pid") + $(cpu_ticks "$overlay_pid") ))
 sleep 2
 idle_cpu1=$(( $(cpu_ticks "$daemon_pid") + $(cpu_ticks "$overlay_pid") ))
@@ -190,6 +203,15 @@ idle_cpu1=$(( $(cpu_ticks "$daemon_pid") + $(cpu_ticks "$overlay_pid") ))
 # --- inhibitor self-test --------------------------------------------------------
 # Engage the manual inhibitor in the middle of a cast: audio must be faded and
 # corked, the overlay unmapped, and neither process may use CPU afterwards.
+pw-record -P '{ node.name=spell-inhibit-capture node.autoconnect=false }' --rate 48000 --channels 2 "$work/inhibit.wav" >/dev/null 2>&1 &
+recorder=$!
+for _ in $(seq 30); do pw-link -i 2>/dev/null | grep -q '^spell-inhibit-capture:input_FL$' && break; sleep 0.05; done
+while read -r port; do
+    case "$port" in
+        *"[spell-daemon]:output_FL") pw-link "$port" spell-inhibit-capture:input_FL || true ;;
+        *"[spell-daemon]:output_FR") pw-link "$port" spell-inhibit-capture:input_FR || true ;;
+    esac
+done < <(pw-link -o)
 "$ctl" replay --seed "$seed" --json >"$work/inhibit_replay.json" &
 replay_pid=$!
 sleep 1.35
@@ -205,6 +227,9 @@ for _ in $(seq 60); do
 done
 wait "$replay_pid" || true
 sleep 0.3
+kill -INT "$recorder" 2>/dev/null || true
+wait "$recorder" 2>/dev/null || true
+recorder=""
 status >"$work/status_inhibited.json"
 cp "$runtime/overlay_telemetry.json" "$work/overlay_inhibited.json"
 inh_cpu0=$(( $(cpu_ticks "$daemon_pid") + $(cpu_ticks "$overlay_pid") ))
@@ -236,13 +261,13 @@ else
     audio_map=()
     if [ -s "$work/audio.wav" ]; then
         audio_in=(-ss "$offset" -i "$work/audio.wav")
-        audio_map=(-map 0:v -map 1:a -c:a aac -b:a 256k -shortest)
+        audio_map=(-map 0:v -map 1:a -af apad -c:a aac -b:a 256k -shortest)
     fi
     ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba -s "${hw}x${hh}" -r 120 -i "$work/video.fifo" "${audio_in[@]}" \
-        -c:v libx264 -preset medium -crf 15 -pix_fmt yuv420p "${audio_map[@]}" -movflags +faststart "$out/capture.mp4" &
+        -c:v libx264 -preset medium -crf 15 -pix_fmt yuv420p "${audio_map[@]}" -movflags +faststart "$out/capture.mp4" 2>"$work/encoder.log" &
     encoder=$!
     "$bin/spell-overlay" --assets "$repo/assets" --offscreen "$work/offscreen" --size "${hw}x${hh}" --seed "$seed" --raw-video "$work/video.fifo" >/dev/null \
-        || die "offscreen render failed"
+        || die "offscreen render failed: $(tail -n 5 "$work/encoder.log")"
     wait "$encoder" || die "ffmpeg could not encode capture.mp4"
     for t in 0.0 0.2 0.5 1.0 2.0; do
         ffmpeg -loglevel error -y -i "$work/offscreen/t_${t}s.ppm" "$out/keyframes/t_${t}s.png"
@@ -280,16 +305,61 @@ callbacks_frozen = s_inh_end["audio"]["callbacks"] == s_inh["audio"]["callbacks"
 inh_cpu_ms = (int(inh1) - int(inh0)) * 1000.0 / tick
 idle_cpu_ms = (int(idle1) - int(idle0)) * 1000.0 / tick
 cork = None if cork_ms == "null" else float(cork_ms)
-# 50 ms fade, then the stream is corked 30 ms later; polling adds a few ms.
-fade_ok = cork is not None and 45.0 <= cork <= 160.0
+
+def fade_from_recording(path):
+    """Length of the final fade in the daemon's own audio: from the last
+    moment its 5 ms peak envelope was within 3 dB of the level it held just
+    before, to the last non-silent sample."""
+    import array, wave
+    try:
+        w = wave.open(path)
+        n, ch, width, rate = w.getnframes(), w.getnchannels(), w.getsampwidth(), w.getframerate()
+        if width != 2 or n == 0:
+            return None
+        pcm = array.array("h", w.readframes(n))
+    except Exception:
+        return None
+    win = rate // 200
+    env = [max(abs(v) for v in pcm[i * win * ch:(i + 1) * win * ch]) for i in range(n // win)]
+    floor = 8  # about -72 dBFS
+    last = max((i for i, v in enumerate(env) if v > floor), default=None)
+    if last is None:
+        return None
+    # Level held before the fade: the loudest 5 ms window in the 150..60 ms before the end.
+    ref = max(env[max(last - 30, 0):max(last - 12, 1)] or [0])
+    if ref <= floor:
+        return None
+    start = max(i for i in range(last + 1) if env[i] >= ref * 0.707)
+    return {
+        "fade_ms_upper_bound": round((last - start) * 5.0, 1),
+        "silent_after_fade": all(v <= floor for v in env[last + 1:]),
+        "level_before_fade_dbfs": round(20 * __import__("math").log10(ref / 32768.0), 1),
+        "recorded_after_fade_ms": round((len(env) - 1 - last) * 5.0, 1),
+        "resolution_ms": 5.0,
+    }
+
+fade = fade_from_recording(os.path.join(work, "inhibit.wav"))
+# The engine counts the frames it rendered between the inhibit command and
+# exact silence; that is the measurement. The recording of its output only
+# has to agree that sound was playing and that nothing follows the fade
+# (its own fade estimate is an upper bound: it cannot tell the gain ramp
+# from the natural decay of the sound underneath).
+engine_fade = s_inh["audio"].get("last_inhibit_fade_ms")
+engine_peak = s_inh["audio"].get("last_inhibit_fade_peak")
+fade_ok = bool(engine_fade and 45.0 <= engine_fade <= 55.0 and engine_peak and engine_peak > 0.001 and fade is not None and fade["silent_after_fade"])
 
 inhibitor = {
     "method": "spell-ctl pause 1.35 s after starting a replay (mid-cast), observed for 2 s, then resume",
     "inhibited": s_inh["inhibited"],
     "reasons": s_inh["reasons"],
     "poll": s_inh["poll"],
-    "pause_to_stream_corked_ms": cork,
     "audio_fade_ms_designed": 50,
+    "audio_fade_ms": engine_fade,
+    "audio_fade_peak_level": engine_peak,
+    "audio_fade_source": "spell-audio mixer: frames rendered from the inhibit command to exact silence",
+    "recording_of_daemon_output": fade,
+    "pause_to_stream_corked_ms_upper_bound": cork,
+    "pause_to_stream_corked_note": "polled by spawning spell-ctl, so it includes process start-up time and grows with system load; the fade itself is audio_fade_ms",
     "audio_stream_state": s_inh["audio"]["stream"],
     "audio_voices": s_inh["audio"]["voices"],
     "audio_callbacks_during_2s": s_inh_end["audio"]["callbacks"] - s_inh["audio"]["callbacks"],
@@ -337,6 +407,7 @@ report = {
     "generated_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "asset_tier": {"visual": ov["asset_tier"], "audio": s_cast["audio"]["tier"]},
     "gpu": ov["gpu"],
+    "system_contention_before_cast": load("contention_before.json"),
     "hero_output": s_cast["kwin"]["hero"],
     "budgets": budgets,
     "checks": checks,

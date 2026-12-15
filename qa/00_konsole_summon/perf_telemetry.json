@@ -1,12 +1,16 @@
 {
   "spell": "00_konsole_summon",
   "seed": 4201,
-  "generated_utc": "2026-12-15T20:28:23Z",
+  "generated_utc": "2026-12-15T21:04:24Z",
   "asset_tier": {
-    "visual": "preview",
-    "audio": "preview"
+    "visual": "hero",
+    "audio": "hero"
   },
   "gpu": "AMD Radeon RX 7900 XT (RADV NAVI31)",
+  "system_contention_before_cast": {
+    "load_average_1min": 37.48,
+    "gpu_busy_percent": 38
+  },
   "hero_output": {
     "h": 2160.0,
     "name": "DP-1",
@@ -29,18 +33,18 @@
   "overlay": {
     "source": "live replay on the hero output, Vulkan timestamp queries around each frame's command buffer",
     "gpu_frame_ms": {
-      "frames": 502,
-      "max": 5.350279808044434,
-      "p50": 0.7727999687194824,
-      "p95": 2.5749599933624268,
-      "p99": 3.7730400562286377
+      "frames": 438,
+      "max": 4.578919887542725,
+      "p50": 0.5824800133705139,
+      "p95": 2.5067598819732666,
+      "p99": 3.8935999870300293
     },
     "frame_interval_ms": {
-      "frames": 501,
-      "max": 31.144073486328125,
-      "p50": 8.33884334564209,
-      "p95": 15.372011184692383,
-      "p99": 21.013683319091797
+      "frames": 437,
+      "max": 37.93048095703125,
+      "p50": 8.435084342956543,
+      "p95": 16.98367691040039,
+      "p99": 25.308780670166016
     },
     "swapchain": {
       "extent_px": [
@@ -50,8 +54,8 @@
       "format": "R16G16B16A16_SFLOAT",
       "hdr": true
     },
-    "wake_ms": 0.8770239949226379,
-    "cast_onset_to_first_frame_ms": 8.139986991882324,
+    "wake_ms": 2.157588005065918,
+    "cast_onset_to_first_frame_ms": 4.957258224487305,
     "idle": {
       "gpu_frame_ms": 0.0,
       "state": "asleep",
@@ -64,8 +68,8 @@
     "engine": "spell-audio (Rust DSP graph, ALSA -> PipeWire)",
     "sample_rate_hz": 48000,
     "buffer_frames": 256,
-    "gesture_to_audio_onset_ms": 11.605777,
-    "gesture_to_audio_onset_ms_warmup_cast": 21.140584,
+    "gesture_to_audio_onset_ms": 20.645281,
+    "gesture_to_audio_onset_ms_warmup_cast": 20.217271,
     "latency_definition": "cast recognised -> first onset sample handed to the audio device callback; what follows is not included: one device period (buffer_frames), the PipeWire graph quantum and the DAC (the ALSA route reports an output delay of 0.0 ms, i.e. it does not report one)",
     "pipewire_quantum": {
       "clock.rate": 48000,
@@ -74,8 +78,8 @@
     },
     "rtpc_snapshots": [
       {
-        "t_rel_cast_s": -0.788,
-        "pointer_x_norm": 0.4707,
+        "t_rel_cast_s": -0.791,
+        "pointer_x_norm": 0.5,
         "voices": 0,
         "accent_whooshes": 1,
         "bed_gain": 0.0,
@@ -89,172 +93,142 @@
         "whoosh_bus_gain": 0.5058
       },
       {
-        "t_rel_cast_s": -0.673,
-        "pointer_x_norm": 0.4801,
+        "t_rel_cast_s": -0.636,
+        "pointer_x_norm": 0.4706,
         "voices": 0,
         "accent_whooshes": 1,
         "bed_gain": 0.0,
-        "haas_ms": 0.3663,
-        "lpf_cutoff_hz": 1133.114,
+        "haas_ms": 0.5217,
+        "lpf_cutoff_hz": 1240.6162,
         "onset_pitch_ratio": 0.9573,
-        "pan": -0.0229,
-        "pitch_semitones": -0.6323,
+        "pan": -0.0326,
+        "pitch_semitones": -0.5133,
         "round_robin_index": 0,
-        "velocity_norm": 0.2735,
-        "whoosh_bus_gain": 0.6499
+        "velocity_norm": 0.2973,
+        "whoosh_bus_gain": 0.6702
       },
       {
-        "t_rel_cast_s": -0.556,
-        "pointer_x_norm": 0.4699,
+        "t_rel_cast_s": -0.505,
+        "pointer_x_norm": 0.4981,
         "voices": 0,
         "accent_whooshes": 1,
         "bed_gain": 0.0,
-        "haas_ms": 0.7668,
-        "lpf_cutoff_hz": 1885.7664,
+        "haas_ms": 0.2892,
+        "lpf_cutoff_hz": 9601.1006,
         "onset_pitch_ratio": 0.9573,
-        "pan": -0.0479,
-        "pitch_semitones": 0.0367,
+        "pan": -0.0181,
+        "pitch_semitones": 2.1745,
         "round_robin_index": 0,
-        "velocity_norm": 0.4073,
-        "whoosh_bus_gain": 0.7582
+        "velocity_norm": 0.8349,
+        "whoosh_bus_gain": 0.9799
       },
       {
-        "t_rel_cast_s": -0.439,
-        "pointer_x_norm": 0.5262,
+        "t_rel_cast_s": -0.367,
+        "pointer_x_norm": 0.522,
         "voices": 0,
         "accent_whooshes": 1,
         "bed_gain": 0.0,
-        "haas_ms": 0.1503,
-        "lpf_cutoff_hz": 15349.0176,
+        "haas_ms": 0.7144,
+        "lpf_cutoff_hz": 3949.2046,
         "onset_pitch_ratio": 0.9573,
-        "pan": 0.0094,
-        "pitch_semitones": 2.7907,
+        "pan": 0.0446,
+        "pitch_semitones": 1.0076,
         "round_robin_index": 0,
-        "velocity_norm": 0.9581,
-        "whoosh_bus_gain": 0.9987
+        "velocity_norm": 0.6015,
+        "whoosh_bus_gain": 0.8863
       },
       {
-        "t_rel_cast_s": -0.324,
-        "pointer_x_norm": 0.5041,
+        "t_rel_cast_s": -0.22,
+        "pointer_x_norm": 0.4671,
         "voices": 0,
         "accent_whooshes": 1,
         "bed_gain": 0.0,
-        "haas_ms": 0.3884,
-        "lpf_cutoff_hz": 5830.0425,
+        "haas_ms": 0.7544,
+        "lpf_cutoff_hz": 4411.0347,
         "onset_pitch_ratio": 0.9573,
-        "pan": 0.0243,
-        "pitch_semitones": 1.5192,
+        "pan": -0.0472,
+        "pitch_semitones": 1.1529,
         "round_robin_index": 0,
-        "velocity_norm": 0.7038,
-        "whoosh_bus_gain": 0.9362
+        "velocity_norm": 0.6306,
+        "whoosh_bus_gain": 0.9018
       },
       {
-        "t_rel_cast_s": -0.21,
-        "pointer_x_norm": 0.4692,
-        "voices": 0,
-        "accent_whooshes": 1,
-        "bed_gain": 0.0,
-        "haas_ms": 0.739,
-        "lpf_cutoff_hz": 4283.5137,
-        "onset_pitch_ratio": 0.9573,
-        "pan": -0.0462,
-        "pitch_semitones": 1.1144,
-        "round_robin_index": 0,
-        "velocity_norm": 0.6229,
-        "whoosh_bus_gain": 0.8978
-      },
-      {
-        "t_rel_cast_s": -0.095,
-        "pointer_x_norm": 0.5272,
+        "t_rel_cast_s": -0.096,
+        "pointer_x_norm": 0.5282,
         "voices": 0,
         "accent_whooshes": 1,
         "bed_gain": 0.0605,
-        "haas_ms": 0.4037,
-        "lpf_cutoff_hz": 9173.5459,
+        "haas_ms": 0.4547,
+        "lpf_cutoff_hz": 8107.1587,
         "onset_pitch_ratio": 0.9573,
-        "pan": 0.0252,
-        "pitch_semitones": 2.1146,
+        "pan": 0.0284,
+        "pitch_semitones": 1.9523,
         "round_robin_index": 0,
-        "velocity_norm": 0.8229,
-        "whoosh_bus_gain": 0.9769
+        "velocity_norm": 0.7905,
+        "whoosh_bus_gain": 0.9678
       },
       {
-        "t_rel_cast_s": 0.02,
-        "pointer_x_norm": 0.5244,
+        "t_rel_cast_s": 0.034,
+        "pointer_x_norm": 0.521,
         "voices": 2,
         "accent_whooshes": 1,
         "bed_gain": 0.6762,
         "haas_ms": 0.0062,
-        "lpf_cutoff_hz": 1402.4344,
+        "lpf_cutoff_hz": 1384.1149,
         "onset_pitch_ratio": 1.0382,
         "pan": -0.0004,
-        "pitch_semitones": -0.3522,
+        "pitch_semitones": -0.3695,
         "round_robin_index": 1,
-        "velocity_norm": 0.3296,
-        "whoosh_bus_gain": 0.6969
+        "velocity_norm": 0.3261,
+        "whoosh_bus_gain": 0.6941
       },
       {
-        "t_rel_cast_s": 0.137,
+        "t_rel_cast_s": 0.157,
         "pointer_x_norm": 0.5,
         "voices": 2,
         "accent_whooshes": 1,
-        "bed_gain": 0.9984,
+        "bed_gain": 0.9994,
         "haas_ms": 0.0062,
-        "lpf_cutoff_hz": 1681.6454,
+        "lpf_cutoff_hz": 1823.3296,
         "onset_pitch_ratio": 1.0382,
         "pan": -0.0004,
-        "pitch_semitones": -0.1137,
+        "pitch_semitones": -0.0075,
         "round_robin_index": 1,
-        "velocity_norm": 0.3773,
-        "whoosh_bus_gain": 0.5778
+        "velocity_norm": 0.3985,
+        "whoosh_bus_gain": 0.53
       },
       {
-        "t_rel_cast_s": 0.251,
+        "t_rel_cast_s": 0.279,
         "pointer_x_norm": 0.5,
         "voices": 3,
         "accent_whooshes": 2,
         "bed_gain": 1.0,
         "haas_ms": 0.0062,
-        "lpf_cutoff_hz": 3254.2576,
+        "lpf_cutoff_hz": 4411.1138,
         "onset_pitch_ratio": 1.0382,
         "pan": -0.0004,
-        "pitch_semitones": 0.7534,
+        "pitch_semitones": 1.1529,
         "round_robin_index": 1,
-        "velocity_norm": 0.5507,
-        "whoosh_bus_gain": 0.5062
+        "velocity_norm": 0.6306,
+        "whoosh_bus_gain": 0.5058
       },
       {
-        "t_rel_cast_s": 0.377,
+        "t_rel_cast_s": 0.404,
         "pointer_x_norm": 0.5,
         "voices": 3,
         "accent_whooshes": 2,
         "bed_gain": 1.0,
         "haas_ms": 0.0062,
-        "lpf_cutoff_hz": 7987.7876,
+        "lpf_cutoff_hz": 9264.7314,
         "onset_pitch_ratio": 1.0382,
         "pan": -0.0004,
-        "pitch_semitones": 1.9328,
+        "pitch_semitones": 2.1276,
         "round_robin_index": 1,
-        "velocity_norm": 0.7866,
+        "velocity_norm": 0.8255,
         "whoosh_bus_gain": 0.5058
       },
       {
-        "t_rel_cast_s": 0.502,
-        "pointer_x_norm": 0.5,
-        "voices": 2,
-        "accent_whooshes": 2,
-        "bed_gain": 1.0,
-        "haas_ms": 0.0062,
-        "lpf_cutoff_hz": 18000.0,
-        "onset_pitch_ratio": 1.0382,
-        "pan": -0.0004,
-        "pitch_semitones": 3.0,
-        "round_robin_index": 1,
-        "velocity_norm": 1.0,
-        "whoosh_bus_gain": 0.5058
-      },
-      {
-        "t_rel_cast_s": 0.623,
+        "t_rel_cast_s": 0.54,
         "pointer_x_norm": 0.5,
         "voices": 1,
         "accent_whooshes": 2,
@@ -269,7 +243,7 @@
         "whoosh_bus_gain": 0.5058
       },
       {
-        "t_rel_cast_s": 0.773,
+        "t_rel_cast_s": 0.689,
         "pointer_x_norm": 0.5,
         "voices": 1,
         "accent_whooshes": 2,
@@ -284,26 +258,56 @@
         "whoosh_bus_gain": 0.5058
       },
       {
-        "t_rel_cast_s": 0.916,
+        "t_rel_cast_s": 0.814,
         "pointer_x_norm": 0.5,
         "voices": 1,
         "accent_whooshes": 2,
-        "bed_gain": 0.9234,
+        "bed_gain": 1.0,
         "haas_ms": 0.0062,
-        "lpf_cutoff_hz": 5100.8887,
+        "lpf_cutoff_hz": 18000.0,
         "onset_pitch_ratio": 1.0382,
         "pan": -0.0004,
-        "pitch_semitones": 1.3438,
+        "pitch_semitones": 3.0,
         "round_robin_index": 1,
-        "velocity_norm": 0.6687,
+        "velocity_norm": 1.0,
         "whoosh_bus_gain": 0.5058
       },
       {
-        "t_rel_cast_s": 1.036,
+        "t_rel_cast_s": 0.937,
         "pointer_x_norm": 0.5,
         "voices": 1,
         "accent_whooshes": 2,
-        "bed_gain": 0.1897,
+        "bed_gain": 0.8513,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 3404.0195,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": 0.8125,
+        "round_robin_index": 1,
+        "velocity_norm": 0.5625,
+        "whoosh_bus_gain": 0.5058
+      },
+      {
+        "t_rel_cast_s": 1.061,
+        "pointer_x_norm": 0.5,
+        "voices": 1,
+        "accent_whooshes": 2,
+        "bed_gain": 0.0672,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 614.514,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": -1.436,
+        "round_robin_index": 1,
+        "velocity_norm": 0.1128,
+        "whoosh_bus_gain": 0.5058
+      },
+      {
+        "t_rel_cast_s": 1.218,
+        "pointer_x_norm": 0.5,
+        "voices": 1,
+        "accent_whooshes": 2,
+        "bed_gain": 0.0,
         "haas_ms": 0.0062,
         "lpf_cutoff_hz": 614.514,
         "onset_pitch_ratio": 1.0382,
@@ -323,11 +327,11 @@
       1080.0
     ],
     "height_px": 560.0,
-    "cast_at_stroke_s": 0.768,
+    "cast_at_stroke_s": 0.765,
     "events": [
       {
         "phase": "TracePreview",
-        "t_rel_s": -0.148,
+        "t_rel_s": -0.145,
         "confidence": 0.9608,
         "origin_px": [
           1922.3,
@@ -337,7 +341,7 @@
       {
         "phase": "CastOnset",
         "t_rel_s": 0.0,
-        "confidence": 0.9131,
+        "confidence": 0.9111,
         "origin_px": [
           1919.0,
           1091.8
@@ -346,7 +350,7 @@
       {
         "phase": "PortalTear",
         "t_rel_s": 0.2,
-        "confidence": 0.9131,
+        "confidence": 0.9111,
         "origin_px": [
           1919.0,
           1091.8
@@ -355,7 +359,7 @@
       {
         "phase": "Sustain",
         "t_rel_s": 0.5,
-        "confidence": 0.9131,
+        "confidence": 0.9111,
         "origin_px": [
           1919.0,
           1091.8
@@ -364,7 +368,7 @@
       {
         "phase": "Impact",
         "t_rel_s": 0.95,
-        "confidence": 0.9131,
+        "confidence": 0.9111,
         "origin_px": [
           1919.0,
           1091.8
@@ -373,14 +377,14 @@
       {
         "phase": "Decay",
         "t_rel_s": 1.0,
-        "confidence": 0.9131,
+        "confidence": 0.9111,
         "origin_px": [
           1919.0,
           1091.8
         ]
       }
     ],
-    "cast_time_delta_vs_warmup_cast_ms": 3.0
+    "cast_time_delta_vs_warmup_cast_ms": -3.0
   },
   "kwin_summon_effect_version": null,
   "inhibitor_self_test": {
@@ -388,8 +392,19 @@
     "inhibited": true,
     "reasons": "manual_pause",
     "poll": "2 Hz",
-    "pause_to_stream_corked_ms": 110.3,
     "audio_fade_ms_designed": 50,
+    "audio_fade_ms": 49.97916793823242,
+    "audio_fade_peak_level": 0.2550780177116394,
+    "audio_fade_source": "spell-audio mixer: frames rendered from the inhibit command to exact silence",
+    "recording_of_daemon_output": {
+      "fade_ms_upper_bound": 95.0,
+      "silent_after_fade": true,
+      "level_before_fade_dbfs": -6.2,
+      "recorded_after_fade_ms": 2430.0,
+      "resolution_ms": 5.0
+    },
+    "pause_to_stream_corked_ms_upper_bound": 125.7,
+    "pause_to_stream_corked_note": "polled by spawning spell-ctl, so it includes process start-up time and grows with system load; the fade itself is audio_fade_ms",
     "audio_stream_state": "corked",
     "audio_voices": 0,
     "audio_callbacks_during_2s": 0,
@@ -429,15 +444,15 @@
     ],
     "note": "Not a desktop recording: the compositor has no wlr-screencopy, so wf-recorder cannot run. The picture is the overlay alone, rendered offscreen over black through the SDR path at a fixed 120 Hz step for the same seed; windows, the Konsole summon and HDR are not in it. The audio is what spell-daemon played during the live replay, recorded from its own PipeWire stream and aligned to the cast onset by wall clock (within a few tens of ms).",
     "offscreen_render": {
-      "asset_tier": "preview",
+      "asset_tier": "hero",
       "frames": 261,
       "gpu": "AMD Radeon RX 7900 XT (RADV NAVI31)",
       "gpu_frame_ms": {
         "frames": 260,
-        "max": 12.308879852294922,
-        "p50": 3.4151999950408936,
-        "p95": 7.457560062408447,
-        "p99": 9.716879844665527
+        "max": 7.150440216064453,
+        "p50": 3.3798398971557617,
+        "p95": 3.5784800052642822,
+        "p99": 4.245359897613525
       },
       "idle_at_s": 2.0166666507720947,
       "keyframes": [
@@ -446,15 +461,15 @@
           "t_s": 0.0
         },
         {
-          "covered_fraction": 0.009291449652777778,
+          "covered_fraction": 0.009389588155864197,
           "t_s": 0.20000000298023224
         },
         {
-          "covered_fraction": 0.03387719425154321,
+          "covered_fraction": 0.09794307002314814,
           "t_s": 0.5
         },
         {
-          "covered_fraction": 0.11286253375771604,
+          "covered_fraction": 0.06055145640432099,
           "t_s": 1.0
         },
         {

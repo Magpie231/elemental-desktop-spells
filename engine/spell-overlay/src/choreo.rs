@@ -7,6 +7,9 @@ use crate::render::{Impulse, Light, RiftDraw, SigilDraw};
 pub const T_IGNITE_END: f32 = 0.20;
 pub const T_RIFT_START: f32 = 0.20;
 pub const T_SPARKS_END: f32 = 0.50;
+/// The sigil starts eroding a little before Decay, so the burn-out is under
+/// way (not about to start) at t = 1.0 s.
+pub const T_SIGIL_OUT: f32 = 0.90;
 pub const T_DECAY: f32 = 1.00;
 pub const T_COLLAPSE_END: f32 = 1.20;
 pub const T_END: f32 = 2.00;
@@ -57,10 +60,10 @@ impl Cast {
         // raising it again erodes the tips first and the centre last.
         let (threshold, burn_gain) = if t < T_IGNITE_END {
             (1.02 - 1.04 * ease(t / T_IGNITE_END), 1.0)
-        } else if t < T_DECAY {
+        } else if t < T_SIGIL_OUT {
             (-0.02, 0.0)
         } else {
-            (-0.02 + 1.04 * ease((t - T_DECAY) / (T_COLLAPSE_END - T_DECAY)), 1.0)
+            (-0.02 + 1.04 * ease((t - T_SIGIL_OUT) / (T_COLLAPSE_END - T_SIGIL_OUT)), 1.0)
         };
         let half = self.sigil_h() * 0.5;
         Some(SigilDraw { centre: self.origin, half: [half, half], rotation: self.rotation, threshold, burn_gain, opacity: 1.0 })
@@ -149,6 +152,9 @@ mod tests {
         assert!(c.sigil(0.1).unwrap().threshold < t0.threshold);
         let held = c.sigil(0.6).unwrap();
         assert!(held.threshold < 0.0 && held.burn_gain == 0.0, "fully visible, no burn front while held");
+        let at_decay = c.sigil(1.0).unwrap();
+        assert!(at_decay.threshold > 0.15 && at_decay.threshold < 0.4 && at_decay.burn_gain == 1.0, "erosion is visibly under way at t = 1.0 s");
+        assert!(c.sigil(0.89).unwrap().burn_gain == 0.0);
         let out = c.sigil(1.1).unwrap();
         assert!(out.threshold > 0.3 && out.threshold < 0.8 && out.burn_gain == 1.0);
         assert!(c.sigil(1.2).is_none() && c.sigil(-0.01).is_none());

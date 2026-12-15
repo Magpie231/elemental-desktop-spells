@@ -154,6 +154,8 @@ impl Engine {
             "buffer_frames": st.buffer_frames,
             "stream_starts": st.starts,
             "stream_corks": st.corks,
+            "last_inhibit_fade_ms": t.inhibit_fade_ms,
+            "last_inhibit_fade_peak": t.inhibit_fade_peak,
             "callbacks": self.shared.callbacks.load(Ordering::Relaxed),
             "casts": t.casts,
             "last_onset_latency_ms": t.onset_latency_ns as f64 * 1e-6,

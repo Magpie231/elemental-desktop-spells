@@ -237,7 +237,7 @@ timestamp (`src/choreo.rs`), never of frame count: sigil burns in over
 0.00-0.20 s from the central crossing outwards, rift frames 0-47 play over
 0.20-1.00 s and 48-63 over 1.00-1.20 s, 180-320 shards (by `intensity`)
 are emitted over 0.20-0.50 s, the sigil erodes tips-first over
-1.00-1.20 s, and the stage is empty by 2.00 s. Sigil height is the gesture
+0.90-1.20 s, and the stage is empty by 2.00 s. Sigil height is the gesture
 bounding-box height clamped to 420-760 px. `Cancel` fades everything in
 0.15 s.
 
