@@ -1,0 +1,36 @@
+# Arcane Rift · Stage 2 review
+
+**FAIL — hold the merge.** Gemini Neon and Fable, the measured live budgets passed on the submitted run. The visible rift collapses early. The recordings also leave the timing between the window, overlay and audio unverified. Those issues need a retest before sign-off.
+
+Astra reviewed [capture commit 231d027](https://github.com/Magpie231/elemental-desktop-spells/commit/231d0279c1ccb905db26f773b5a6241e93836e5b) with Hero visual and audio assets, seed 4201, on 16 December 2026. This review covers the [overlay recording](../../qa/00_konsole_summon/capture.mp4), [KWin recording](../../qa/00_konsole_summon/kwin_summon_capture.mp4), [stills](../../qa/00_konsole_summon/keyframes) and [live measurements](../../qa/00_konsole_summon/perf_telemetry.json).
+
+## What the recordings establish
+
+The 261-frame overlay recording is a fixed-step 3840 × 2160 SDR render over black at 120 fps. PipeWire audio from the live cast was aligned separately by wall clock with uncertainty of tens of milliseconds. The compositor lacked the screen-copy protocol needed for the native recording. The silent 1920 × 1080 KWin clip is a separate nested session with a real Konsole. Its 60 fps timeline resamples a slowed eight-second reveal by normalized progress. This shows the shape of the burn, but neither file contains all three events on one clock.
+
+| Time | Finding | Verdict |
+| --- | --- | --- |
+| [0.00 s](../../qa/00_konsole_summon/keyframes/t_0.0s.png) | The first frame is black. A center glint becomes visible by 25 ms. The recorded sound is already present in the first millisecond. The live recognizer placed the cast at x = 1919 on a 3840 px output, consistent with centered stereo. | **PASS** centered ignition. **FAIL** for input and gesture evidence. The offscreen movie omits the pre-cast stroke and cannot show focus or click-through. |
+| [0.20 s](../../qa/00_konsole_summon/keyframes/t_0.2s.png) | The two loops, narrow bevel highlights, warm lettering and crystalline crossing are readable through cyan bloom. The tear expands just after the keyframe. | **PASS** sculpt and burn-in. HDR highlight roll-off needs a desktop view. |
+| [0.50 s](../../qa/00_konsole_summon/keyframes/t_0.5s.png) | Violet smoke surrounds a strong vertical core. The brightest areas wash out part of the upper inscription in SDR. Shards travel beyond both loops. No repeated adjacent frames were found from 0.20 to 0.90 s at quarter resolution. | **PASS** expansion and interpolated motion in the render. **FAIL** for integrated window collision, rim light and occlusion evidence. No windows are in this clip. |
+| [1.00 s](../../qa/00_konsole_summon/keyframes/t_1.0s.png) | Both outer curves have eroded, leaving a bright crossing and blue fluid curl. The bright plume has already receded by about 0.80 s. The black backdrop hides any dark matte. | **PASS** sigil erosion. **FAIL** rift sustain and live contrast verification. |
+| [2.00 s](../../qa/00_konsole_summon/keyframes/t_2.0s.png) | Overlay clear, recorded tail silent and live idle counters zero. The KWin clip ends on a sharp rectangle with no visible final jump. | **PASS** decay and idle. **FAIL** for final focus and interaction evidence. |
+
+**KWin shape — PASS.** At [u = 0.15](../../qa/00_konsole_summon/keyframes/kwin_u_0.15.png) a thin slit appears. At [0.45](../../qa/00_konsole_summon/keyframes/kwin_u_0.45.png) the fractured edges open and the title bar bends. At [0.75](../../qa/00_konsole_summon/keyframes/kwin_u_0.75.png) the sides are nearly straight, and [1.00](../../qa/00_konsole_summon/keyframes/kwin_u_1.00.png) shows the settled window. The separate clip has no audio track. Its progress values cannot establish the frame of a live window map relative to the rift.
+
+## Live budgets and sound
+
+| Criterion | Result |
+| --- | --- |
+| GPU and idle | **PASS** on DP-1 HDR. Across 438 live frames GPU p99 was 3.894 ms against 4.0 ms. Median was 0.582 ms. Idle recorded zero frames and 0.0 ms. The live presentation interval p99 of 25.31 ms shows uneven pacing. The fixed-rate movie cannot prove uninterrupted 120 Hz delivery. |
+| Audio callback | **PASS** at 20.65 ms against 25 ms from recognition to the first onset sample in the callback. First overlay frame was 4.96 ms after recognition. This excludes device and graph delay. |
+| Perceived tear and window sync | **FAIL** for evidence. The cast starts at the file boundary, clock alignment uncertainty is comparable to the budget, and no audio accompanies the window. A 1024-frame PipeWire quantum alone spans 21.33 ms at 48 kHz. Do not infer speaker latency from callback timing. |
+| Filter and pan | **PASS** for the center sweep. The rising whoosh gives way to a brighter release without a sharp filter jump. Filter snapshots rise from 1.38 kHz at +34 ms to 9.26 kHz at +404 ms and 18 kHz at +540 ms. Left and right RMS differ by under 0.1 dB in the first 100 ms. **FAIL** for full-width localization evidence. Pre-cast pan only spans roughly −0.047 to +0.045 and returns to center after recognition. |
+| Bass, sustain and tail | **PASS** for the recorded mix and [Stage 1 loop](../../qa/00_konsole_summon/loop_continuity.png). The pressure hit dominates early. In the decoded mono sum, 20–80 Hz energy falls from about −14 dBFS at 20–100 ms to −64 dBFS at 600–900 ms while 100–700 Hz holds near −30 dBFS. No obvious click at the release. Both channels are silent by 1.90 s. The 2.175 s movie is shorter than the 2.40 s loop, so a live wrap is untested. |
+| Inhibitor | **PASS** for the submitted manual pause test. The mixer reached silence in 49.98 ms. The corked stream had zero callbacks, zero voices and zero measured daemon plus overlay CPU time across two seconds. Replay was refused and resume succeeded. Automatic fullscreen detection was outside this test. |
+
+## Retest before merge
+
+1. **Restore the luminous sustain.** Under the [current frame mapping](../../engine/spell-overlay/src/choreo.rs), tile 29 lands at 0.694 s, tile 34 at 0.779 s and tile 40 at 0.881 s. Decoding the Hero BC6H atlas and averaging the maximum RGB component over each whole tile gives 0.396, 0.074 and less than 0.001 respectively. The earlier coverage check measures smoke opacity and missed this loss of light. Fable can test holding the luminous portion longer by mapping tile 29 near 0.85 s and tile 34 near 1.00 s, then easing through the fade. If the original frame contract must stay fixed, Astra should extend the hot inflow and rebake. Verify the core remains visible into the intended collapse without holding a static frame.
+2. **Record a synchronized composite.** Capture one live cast with pre-roll, the neighboring windows, Konsole map, overlay and PipeWire audio on a shared clock. Include light and dark regions, a focus and click-through test, and timestamp the tear and first visible window frame against audio to within 25 ms. Add left and right sweeps and a sustain longer than 2.40 s for pan and wrap verification.
+3. **Repeat on an idle GPU.** The submitted cast started with 38% GPU activity during concurrent Blender work. The commit also records earlier over-budget runs under contention. Recheck p99 and frame pacing with bakes paused, retaining the separate live and offscreen measurements.
