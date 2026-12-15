@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["spell-ipc", "spell-daemon", "audio", "spell-overlay", "qa-poke"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+debug = 1

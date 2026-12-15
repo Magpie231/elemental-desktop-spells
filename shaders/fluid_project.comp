@@ -1,0 +1,37 @@
+#version 460
+// Subtract the pressure gradient: the velocity field becomes divergence-free
+// and slides along solid colliders instead of entering them.
+#include "fluid_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D velSrc;
+layout(binding = 1) uniform sampler2D p;
+layout(binding = 2) uniform sampler2D mask;
+layout(binding = 3, rg16f) uniform writeonly image2D velDst;
+
+void main() {
+    ivec2 size = imageSize(velDst);
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(c, size))) return;
+    if (solidAt(mask, c, size)) {
+        imageStore(velDst, c, vec4(0.0));
+        return;
+    }
+    float pc0 = texelFetch(p, c, 0).r;
+    ivec2 offs[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+    float n[4];
+    bool wall[4];
+    for (int i = 0; i < 4; i++) {
+        ivec2 q = c + offs[i];
+        wall[i] = solidAt(mask, q, size);
+        bool outside = any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size));
+        n[i] = wall[i] ? pc0 : (outside ? 0.0 : texelFetch(p, q, 0).r);
+    }
+    vec2 v = texelFetch(velSrc, c, 0).xy - 0.5 * vec2(n[1] - n[0], n[3] - n[2]);
+    // No flow into a wall.
+    if (wall[0]) v.x = max(v.x, 0.0);
+    if (wall[1]) v.x = min(v.x, 0.0);
+    if (wall[2]) v.y = max(v.y, 0.0);
+    if (wall[3]) v.y = min(v.y, 0.0);
+    imageStore(velDst, c, vec4(v, 0.0, 0.0));
+}

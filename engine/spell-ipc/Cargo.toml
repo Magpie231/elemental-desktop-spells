@@ -1,0 +1,10 @@
+[package]
+name = "spell-ipc"
+description = "Frozen spell-daemon <-> spell-overlay binary IPC (PRODUCTION_BIBLE section 5.1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+libc = "0.2"

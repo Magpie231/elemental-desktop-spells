@@ -1,0 +1,859 @@
+{
+  "spell": "00_konsole_summon",
+  "seed": 4201,
+  "generated_utc": "2026-12-15T23:21:17Z",
+  "asset_tier": {
+    "visual": "hero",
+    "audio": "hero"
+  },
+  "gpu": "AMD Radeon RX 7900 XT (RADV NAVI31)",
+  "system_contention_before_cast": {
+    "load_average_1min": 2.74,
+    "gpu_busy_percent": 41,
+    "gpu_clients": [
+      {
+        "process": "plasmashell",
+        "gpu_time_percent": 26.3
+      },
+      {
+        "process": "other application",
+        "gpu_time_percent": 2.1
+      },
+      {
+        "process": "other application",
+        "gpu_time_percent": 0.8
+      }
+    ]
+  },
+  "gpu_courtesy_lock": {
+    "file": "/tmp/elemental-spells-gpu.lock",
+    "held_for_whole_run": true,
+    "waited_s": 0,
+    "blender_processes_at_start": 0,
+    "gpu_busy_percent_max_over_1s_before_start": 47
+  },
+  "lead_waivers": {
+    "source": "dispatch/STATUS.md, Lead Stage 2 adjudication",
+    "audio": "the host pins clock.min-quantum = 1024, so the audio gate is gesture_to_audio_onset_ms <= 25 and requested_node_latency == 128/48000; estimated_total_latency_ms is reported but not gated",
+    "gpu": "the desktop session's own GPU load is not contention; the preflight gate is the courtesy lock held with no Blender process running; gpu_busy_percent is reported but not gated"
+  },
+  "hero_output": {
+    "h": 2160.0,
+    "name": "DP-1",
+    "scale": 1.0,
+    "w": 3840.0
+  },
+  "budgets": {
+    "gpu_frame_p99_ms_max": 4.0,
+    "idle_gpu_ms": 0.0,
+    "gesture_to_audio_onset_ms_max": 25.0,
+    "requested_node_latency": "128/48000",
+    "pan_left_right_db_min": 6.0,
+    "gpu_preflight": "courtesy lock held and no Blender process running"
+  },
+  "checks": {
+    "gpu_preflight": true,
+    "gpu_frame_p99": true,
+    "idle_zero_frames": true,
+    "audio_onset_latency": true,
+    "audio_latency_request": true,
+    "capture_audio_aligned": true,
+    "pan_and_loop": true,
+    "inhibitor_self_test": true,
+    "replay_cast": true
+  },
+  "pass": true,
+  "overlay": {
+    "source": "live replay on the hero output, Vulkan timestamp queries around each frame's command buffer",
+    "gpu_frame_ms": {
+      "frames": 524,
+      "max": 1.145799994468689,
+      "p50": 0.4180000126361847,
+      "p95": 1.1300400495529175,
+      "p99": 1.1384400129318237
+    },
+    "frame_interval_ms": {
+      "frames": 523,
+      "max": 9.393978118896484,
+      "p50": 8.327183723449707,
+      "p95": 9.104086875915527,
+      "p99": 9.35204792022705
+    },
+    "swapchain": {
+      "extent_px": [
+        3840,
+        2160
+      ],
+      "format": "R16G16B16A16_SFLOAT",
+      "hdr": true
+    },
+    "wake_ms": 0.6735029816627502,
+    "cast_onset_to_first_frame_ms": 7.4026360511779785,
+    "idle": {
+      "gpu_frame_ms": 0.0,
+      "state": "asleep",
+      "frames_rendered": 0,
+      "cpu_ms_daemon_plus_overlay_during_2s": 20.0,
+      "note": "asleep = no layer surface and no swapchain exist; nothing is submitted to the GPU"
+    }
+  },
+  "audio": {
+    "engine": "spell-audio (Rust DSP graph, ALSA -> PipeWire)",
+    "sample_rate_hz": 48000,
+    "buffer_frames": 128,
+    "gesture_to_audio_onset_ms": 14.567731,
+    "gesture_to_audio_onset_ms_warmup_cast": 13.464105,
+    "latency_definition": "cast recognised -> first onset sample handed to the audio device callback; what follows is not included: one device period (buffer_frames), the PipeWire graph quantum and the DAC (the ALSA route reports an output delay of 0.0 ms, i.e. it does not report one)",
+    "pipewire_quantum": {
+      "clock.rate": 48000,
+      "clock.quantum": 1024,
+      "clock.min-quantum": 1024
+    },
+    "requested_node_latency": "128/48000",
+    "callback_ms": 2.667,
+    "pipewire_quantum_ms": 21.333,
+    "graph_during_cast": {
+      "driver_quantum_frames": 1024,
+      "rate_hz": 48000,
+      "stream_quantum_frames": 256,
+      "stream_xruns": 0
+    },
+    "sink_headroom_ms": 10.667,
+    "estimated_total_latency_ms": 46.57,
+    "estimated_total_latency_definition": "gesture_to_audio_onset_ms (cast recognised -> mixer renders the first onset sample, measured) + one PipeWire graph quantum actually in force on the driver during the cast (pw-top) + the sink's ALSA headroom where it has one. The DAC's own conversion and USB transfer are not included.",
+    "quantum_note": "spell-daemon asks for 128/48000; the graph ran at 1024 frames because this system's clock.min-quantum is 1024 (set in the user's PipeWire configuration). The engine cannot go below it and this harness does not change system audio settings.",
+    "pan_loop_verify": {
+      "file": "pan_loop_verify.wav",
+      "what": "spell-ctl sweep: pointer moved in a straight line (eased in and out) from 10 % to 90 % of the hero output's width in 3.2 s with the trace bed (loop_bed.wav) held; recorded from spell-daemon's own PipeWire stream. Levels are measured inside the sweep only; the file runs on a little past it.",
+      "sustained_s": 3.15,
+      "bed_loop_wraps_during_sweep": 1,
+      "bed_loop_length_s": 2.4,
+      "casts_during_sweep": 0,
+      "left_minus_right_db_at_start": 9.86,
+      "right_minus_left_db_at_end": 7.52,
+      "left_right_swing_db": 17.38,
+      "level_profile": [
+        {
+          "t_s": 0.0,
+          "left_dbfs": -42.2,
+          "right_dbfs": -52.1,
+          "left_minus_right_db": 9.9
+        },
+        {
+          "t_s": 0.39,
+          "left_dbfs": -49.3,
+          "right_dbfs": -59.5,
+          "left_minus_right_db": 10.2
+        },
+        {
+          "t_s": 0.79,
+          "left_dbfs": -49.5,
+          "right_dbfs": -56.6,
+          "left_minus_right_db": 7.1
+        },
+        {
+          "t_s": 1.18,
+          "left_dbfs": -50.1,
+          "right_dbfs": -53.6,
+          "left_minus_right_db": 3.5
+        },
+        {
+          "t_s": 1.57,
+          "left_dbfs": -51.9,
+          "right_dbfs": -51.7,
+          "left_minus_right_db": -0.3
+        },
+        {
+          "t_s": 1.96,
+          "left_dbfs": -54.2,
+          "right_dbfs": -50.0,
+          "left_minus_right_db": -4.2
+        },
+        {
+          "t_s": 2.36,
+          "left_dbfs": -57.6,
+          "right_dbfs": -50.0,
+          "left_minus_right_db": -7.6
+        },
+        {
+          "t_s": 2.75,
+          "left_dbfs": -59.2,
+          "right_dbfs": -51.7,
+          "left_minus_right_db": -7.5
+        }
+      ],
+      "rtpc_snapshots": [
+        {
+          "bed_gain": 6.726232628759123e-43,
+          "haas_ms": 4.476005554199219,
+          "pan": 0.27975034713745117,
+          "pitch_semitones": -2.0,
+          "t_s": 0.0,
+          "x_norm": 0.10000000149011612
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 9.471973419189451,
+          "pan": -0.5919983386993408,
+          "pitch_semitones": -1.9255499839782717,
+          "t_s": 0.32,
+          "x_norm": 0.10684800148010254
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 8.61553955078125,
+          "pan": -0.5384712219238281,
+          "pitch_semitones": -1.124509572982788,
+          "t_s": 0.64,
+          "x_norm": 0.14633600413799286
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 6.694555282592773,
+          "pan": -0.4184097349643707,
+          "pitch_semitones": -0.2418118715286255,
+          "t_s": 0.96,
+          "x_norm": 0.23046401143074036
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 3.804464340209961,
+          "pan": -0.23777902126312256,
+          "pitch_semitones": 0.42710137367248535,
+          "t_s": 1.28,
+          "x_norm": 0.35395196080207825
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 0.3332986831665039,
+          "pan": -0.020831167697906498,
+          "pitch_semitones": 0.7012884616851807,
+          "t_s": 1.6,
+          "x_norm": 0.4999999701976776
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 3.192715644836426,
+          "pan": 0.1995447278022766,
+          "pitch_semitones": 0.5142173767089844,
+          "t_s": 1.92,
+          "x_norm": 0.6460480093955994
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 6.226921081542969,
+          "pan": 0.38918256759643555,
+          "pitch_semitones": -0.08953666687011719,
+          "t_s": 2.24,
+          "x_norm": 0.769536018371582
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 8.343374252319336,
+          "pan": 0.5214608907699585,
+          "pitch_semitones": -0.950382113456726,
+          "t_s": 2.56,
+          "x_norm": 0.8536641001701355
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 9.384937286376951,
+          "pan": 0.5865585803985596,
+          "pitch_semitones": -1.7946113348007202,
+          "t_s": 2.88,
+          "x_norm": 0.8931517004966736
+        },
+        {
+          "bed_gain": 0.06309642642736435,
+          "haas_ms": 9.598962783813477,
+          "pan": 0.5999351739883423,
+          "pitch_semitones": -2.0,
+          "t_s": 3.2,
+          "x_norm": 0.8999999761581421
+        }
+      ],
+      "click_scan": {
+        "method": "every sample step of the mono mix divided by the RMS step of the surrounding 40 ms; a click is a ratio above 8",
+        "largest_ratio": 4.62,
+        "clicks": 0
+      },
+      "pass": true
+    },
+    "rtpc_snapshots": [
+      {
+        "t_rel_cast_s": -0.788,
+        "pointer_x_norm": 0.4876,
+        "voices": 0,
+        "accent_whooshes": 1,
+        "bed_gain": 0.0,
+        "haas_ms": 1.6211,
+        "lpf_cutoff_hz": 14703.583,
+        "onset_pitch_ratio": 0.9573,
+        "pan": 0.1013,
+        "pitch_semitones": 2.7343,
+        "round_robin_index": 0,
+        "velocity_norm": 0.9469,
+        "whoosh_bus_gain": 0.9979
+      },
+      {
+        "t_rel_cast_s": -0.677,
+        "pointer_x_norm": 0.4809,
+        "voices": 0,
+        "accent_whooshes": 1,
+        "bed_gain": 0.0,
+        "haas_ms": 0.175,
+        "lpf_cutoff_hz": 1132.5204,
+        "onset_pitch_ratio": 0.9573,
+        "pan": -0.0109,
+        "pitch_semitones": -0.633,
+        "round_robin_index": 0,
+        "velocity_norm": 0.2734,
+        "whoosh_bus_gain": 0.6498
+      },
+      {
+        "t_rel_cast_s": -0.566,
+        "pointer_x_norm": 0.4678,
+        "voices": 0,
+        "accent_whooshes": 1,
+        "bed_gain": 0.0,
+        "haas_ms": 0.7675,
+        "lpf_cutoff_hz": 1460.7228,
+        "onset_pitch_ratio": 0.9573,
+        "pan": -0.048,
+        "pitch_semitones": -0.2987,
+        "round_robin_index": 0,
+        "velocity_norm": 0.3403,
+        "whoosh_bus_gain": 0.7056
+      },
+      {
+        "t_rel_cast_s": -0.455,
+        "pointer_x_norm": 0.5193,
+        "voices": 0,
+        "accent_whooshes": 1,
+        "bed_gain": 0.0,
+        "haas_ms": 0.1871,
+        "lpf_cutoff_hz": 15242.0088,
+        "onset_pitch_ratio": 0.9573,
+        "pan": 0.0117,
+        "pitch_semitones": 2.7815,
+        "round_robin_index": 0,
+        "velocity_norm": 0.9563,
+        "whoosh_bus_gain": 0.9986
+      },
+      {
+        "t_rel_cast_s": -0.344,
+        "pointer_x_norm": 0.516,
+        "voices": 0,
+        "accent_whooshes": 1,
+        "bed_gain": 0.0,
+        "haas_ms": 0.5763,
+        "lpf_cutoff_hz": 4664.415,
+        "onset_pitch_ratio": 0.9573,
+        "pan": 0.036,
+        "pitch_semitones": 1.2263,
+        "round_robin_index": 0,
+        "velocity_norm": 0.6453,
+        "whoosh_bus_gain": 0.9092
+      },
+      {
+        "t_rel_cast_s": -0.232,
+        "pointer_x_norm": 0.4645,
+        "voices": 0,
+        "accent_whooshes": 1,
+        "bed_gain": 0.0,
+        "haas_ms": 0.6656,
+        "lpf_cutoff_hz": 3938.1719,
+        "onset_pitch_ratio": 0.9573,
+        "pan": -0.0416,
+        "pitch_semitones": 1.004,
+        "round_robin_index": 0,
+        "velocity_norm": 0.6008,
+        "whoosh_bus_gain": 0.8858
+      },
+      {
+        "t_rel_cast_s": -0.121,
+        "pointer_x_norm": 0.5157,
+        "voices": 0,
+        "accent_whooshes": 1,
+        "bed_gain": 0.0412,
+        "haas_ms": 0.0668,
+        "lpf_cutoff_hz": 16985.0371,
+        "onset_pitch_ratio": 0.9573,
+        "pan": -0.0042,
+        "pitch_semitones": 2.9238,
+        "round_robin_index": 0,
+        "velocity_norm": 0.9848,
+        "whoosh_bus_gain": 0.9998
+      },
+      {
+        "t_rel_cast_s": -0.01,
+        "pointer_x_norm": 0.5312,
+        "voices": 0,
+        "accent_whooshes": 1,
+        "bed_gain": 0.063,
+        "haas_ms": 0.7726,
+        "lpf_cutoff_hz": 1859.6943,
+        "onset_pitch_ratio": 0.9573,
+        "pan": 0.0483,
+        "pitch_semitones": 0.0184,
+        "round_robin_index": 0,
+        "velocity_norm": 0.4037,
+        "whoosh_bus_gain": 0.7555
+      },
+      {
+        "t_rel_cast_s": 0.101,
+        "pointer_x_norm": 0.5047,
+        "voices": 2,
+        "accent_whooshes": 1,
+        "bed_gain": 0.9954,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 1552.9401,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": -0.2183,
+        "round_robin_index": 1,
+        "velocity_norm": 0.3563,
+        "whoosh_bus_gain": 0.6161
+      },
+      {
+        "t_rel_cast_s": 0.212,
+        "pointer_x_norm": 0.5,
+        "voices": 3,
+        "accent_whooshes": 2,
+        "bed_gain": 1.0,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 2423.2424,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": 0.3661,
+        "round_robin_index": 1,
+        "velocity_norm": 0.4732,
+        "whoosh_bus_gain": 0.5079
+      },
+      {
+        "t_rel_cast_s": 0.323,
+        "pointer_x_norm": 0.5,
+        "voices": 3,
+        "accent_whooshes": 2,
+        "bed_gain": 1.0,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 5101.4277,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": 1.3439,
+        "round_robin_index": 1,
+        "velocity_norm": 0.6688,
+        "whoosh_bus_gain": 0.5058
+      },
+      {
+        "t_rel_cast_s": 0.434,
+        "pointer_x_norm": 0.5,
+        "voices": 3,
+        "accent_whooshes": 2,
+        "bed_gain": 1.0,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 10764.5771,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": 2.3247,
+        "round_robin_index": 1,
+        "velocity_norm": 0.8649,
+        "whoosh_bus_gain": 0.5058
+      },
+      {
+        "t_rel_cast_s": 0.545,
+        "pointer_x_norm": 0.5,
+        "voices": 1,
+        "accent_whooshes": 2,
+        "bed_gain": 1.0,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 18000.0,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": 3.0,
+        "round_robin_index": 1,
+        "velocity_norm": 1.0,
+        "whoosh_bus_gain": 0.5058
+      },
+      {
+        "t_rel_cast_s": 0.656,
+        "pointer_x_norm": 0.5,
+        "voices": 1,
+        "accent_whooshes": 2,
+        "bed_gain": 1.0,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 18000.0,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": 3.0,
+        "round_robin_index": 1,
+        "velocity_norm": 1.0,
+        "whoosh_bus_gain": 0.5058
+      },
+      {
+        "t_rel_cast_s": 0.767,
+        "pointer_x_norm": 0.5,
+        "voices": 1,
+        "accent_whooshes": 2,
+        "bed_gain": 1.0,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 18000.0,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": 3.0,
+        "round_robin_index": 1,
+        "velocity_norm": 1.0,
+        "whoosh_bus_gain": 0.5058
+      },
+      {
+        "t_rel_cast_s": 0.878,
+        "pointer_x_norm": 0.5,
+        "voices": 1,
+        "accent_whooshes": 2,
+        "bed_gain": 0.9943,
+        "haas_ms": 0.0062,
+        "lpf_cutoff_hz": 11327.4365,
+        "onset_pitch_ratio": 1.0382,
+        "pan": -0.0004,
+        "pitch_semitones": 2.3917,
+        "round_robin_index": 1,
+        "velocity_norm": 0.8783,
+        "whoosh_bus_gain": 0.5058
+      }
+    ]
+  },
+  "gesture": {
+    "samples": 901,
+    "rate_hz": 1000.0,
+    "centre_px": [
+      1920.0,
+      1080.0
+    ],
+    "height_px": 560.0,
+    "cast_at_stroke_s": 0.768,
+    "events": [
+      {
+        "phase": "TracePreview",
+        "t_rel_s": -0.148,
+        "confidence": 0.9608,
+        "origin_px": [
+          1922.3,
+          1077.1
+        ]
+      },
+      {
+        "phase": "CastOnset",
+        "t_rel_s": 0.0,
+        "confidence": 0.9131,
+        "origin_px": [
+          1919.0,
+          1091.8
+        ]
+      },
+      {
+        "phase": "PortalTear",
+        "t_rel_s": 0.2,
+        "confidence": 0.9131,
+        "origin_px": [
+          1919.0,
+          1091.8
+        ]
+      },
+      {
+        "phase": "Sustain",
+        "t_rel_s": 0.5,
+        "confidence": 0.9131,
+        "origin_px": [
+          1919.0,
+          1091.8
+        ]
+      },
+      {
+        "phase": "Impact",
+        "t_rel_s": 0.95,
+        "confidence": 0.9131,
+        "origin_px": [
+          1919.0,
+          1091.8
+        ]
+      },
+      {
+        "phase": "Decay",
+        "t_rel_s": 1.0,
+        "confidence": 0.9131,
+        "origin_px": [
+          1919.0,
+          1091.8
+        ]
+      }
+    ],
+    "cast_time_delta_vs_warmup_cast_ms": 0.0
+  },
+  "kwin_summon_effect_version": null,
+  "inhibitor_self_test": {
+    "method": "spell-ctl pause 1.35 s after starting a replay (mid-cast), observed for 2 s, then resume",
+    "inhibited": true,
+    "reasons": "manual_pause",
+    "poll": "2 Hz",
+    "audio_fade_ms_designed": 50,
+    "audio_fade_ms": 49.97916793823242,
+    "audio_fade_peak_level": 0.2597678005695343,
+    "audio_fade_source": "spell-audio mixer: frames rendered from the inhibit command to exact silence",
+    "recording_of_daemon_output": {
+      "fade_ms_upper_bound": 50.0,
+      "silent_after_fade": true,
+      "level_before_fade_dbfs": -7.0,
+      "recorded_after_fade_ms": 2405.0,
+      "resolution_ms": 5.0
+    },
+    "pause_to_stream_corked_ms_upper_bound": 102.5,
+    "pause_to_stream_corked_note": "polled by spawning spell-ctl, so it includes process start-up time and grows with system load; the fade itself is audio_fade_ms",
+    "audio_stream_state": "corked",
+    "audio_voices": 0,
+    "audio_callbacks_during_2s": 0,
+    "overlay_state": "asleep",
+    "cpu_ms_daemon_plus_overlay_during_2s": 0.0,
+    "replay_refused_while_inhibited": true,
+    "resumed": true,
+    "pass": true
+  },
+  "capture": {
+    "backend": "offscreen",
+    "file": "capture.mp4",
+    "streams": [
+      {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "width": 3840,
+        "height": 2160,
+        "r_frame_rate": "120/1",
+        "duration": "2.175000",
+        "nb_frames": "261"
+      },
+      {
+        "codec_name": "aac",
+        "codec_type": "audio",
+        "r_frame_rate": "0/0",
+        "duration": "2.154667",
+        "nb_frames": "102"
+      }
+    ],
+    "audio_alignment": {
+      "aligned": true,
+      "onset_hit_at_recording_s": 0.8225,
+      "recording_s": 3.477,
+      "onset_latency_ms": 14.567731,
+      "recording_peak_dbfs": -4.6,
+      "aligned_audio_s": 2.669,
+      "method": "the recording of spell-daemon's stream is cut so that its onset hit lands onset_latency_ms after file time 0 (= CastOnset, the first video frame); verified by decoding capture.mp4",
+      "muxed_onset_hit_at_s": 0.0149,
+      "expected_onset_hit_at_s": 0.0146,
+      "muxed_peak_dbfs_by_window": {
+        "0.0-0.3s": -5.2,
+        "0.9-1.1s": -13.3,
+        "1.5-1.9s": -18.0,
+        "2.05-2.3s": -90.3
+      },
+      "pass": true
+    },
+    "keyframes_s": [
+      0.0,
+      0.2,
+      0.5,
+      1.0,
+      2.0
+    ],
+    "note": "Not a desktop recording: the compositor has no wlr-screencopy, so wf-recorder cannot run. The picture is the overlay alone, rendered offscreen over black through the SDR path at a fixed 120 Hz step for the same seed; windows, the Konsole summon and HDR are not in it. The audio is what spell-daemon played during the live replay, recorded from its own PipeWire stream and anchored on its onset hit (see audio_alignment); what sounded before CastOnset is not in the file.",
+    "offscreen_render": {
+      "asset_tier": "hero",
+      "frames": 261,
+      "gpu": "AMD Radeon RX 7900 XT (RADV NAVI31)",
+      "gpu_frame_ms": {
+        "frames": 260,
+        "max": 3.668720006942749,
+        "p50": 3.380039930343628,
+        "p95": 3.447279930114746,
+        "p99": 3.603640079498291
+      },
+      "idle_at_s": 2.0166666507720947,
+      "keyframes": [
+        {
+          "covered_fraction": 0.0,
+          "t_s": 0.0
+        },
+        {
+          "covered_fraction": 0.009389588155864197,
+          "t_s": 0.20000000298023224
+        },
+        {
+          "covered_fraction": 0.0789089023919753,
+          "t_s": 0.5
+        },
+        {
+          "covered_fraction": 0.10790014949845679,
+          "t_s": 1.0
+        },
+        {
+          "covered_fraction": 0.0,
+          "t_s": 2.0
+        }
+      ],
+      "mode": "offscreen",
+      "seed": 4201,
+      "size_px": [
+        3840,
+        2160
+      ],
+      "step_hz": 120
+    }
+  },
+  "composite_capture": {
+    "what": "one take in a nested kwin_wayland --virtual: elemental_summon effect, spell-daemon, spell-overlay on a real layer-shell surface, a split light/dark backdrop, a neighbouring window, the seeded replay and the Konsole it summons",
+    "seed": 4201,
+    "size_px": [
+      1920,
+      1080
+    ],
+    "asset_tier": {
+      "visual": "hero",
+      "audio": "hero"
+    },
+    "setup": {
+      "summon_protocol_version": 1,
+      "hero": {
+        "h": 1080.0,
+        "name": "Virtual-0",
+        "scale": 1.0,
+        "w": 1920.0
+      },
+      "windows_before_cast": 2,
+      "active_class_before": "org.elementalspells.QaNeighbor"
+    },
+    "checks": {
+      "trace_preview_before_onset": true,
+      "summon_started": true,
+      "summon_completed": true,
+      "overlay_mapped_before_click": true,
+      "click_reached_window_under_overlay": true,
+      "konsole_focused_at_2s": true,
+      "tear_picture_within_25ms_of_tear_audio": true,
+      "audio_recorded": true
+    },
+    "pass": true,
+    "timeline_ms": {
+      "clock": "CLOCK_MONOTONIC, milliseconds relative to CastOnset",
+      "stroke_start": -768.0,
+      "trace_preview": -148.0,
+      "cast_onset": 0.0,
+      "first_audio_sample_rendered": 9.06,
+      "overlay_first_frame": 15.305691719055176,
+      "overlay_first_tear_frame": 213.82269287109375,
+      "audio_tear_whoosh_rendered": 189.06,
+      "kwin_summon_started": 303.46,
+      "kwin_summon_completed": 1084.55,
+      "overlay_surface_mapped": -99.13,
+      "click_sent": -28.76,
+      "click_received_by_neighbour": -3.57,
+      "focus_checked": 1988.48
+    },
+    "sync": {
+      "tear_picture_minus_tear_audio_ms": 24.77,
+      "first_frame_minus_first_audio_ms": 6.25,
+      "note": "audio times are when the mixer rendered the sample into the device callback; picture times are when the overlay submitted the frame. The PipeWire quantum and the display's scan-out come after these and are not in this capture."
+    },
+    "click_through": {
+      "method": "org_kde_kwin_fake_input pointer click while the overlay's layer surface is mapped; the neighbouring window logs the presses it receives",
+      "global_xy": [
+        1520,
+        800
+      ],
+      "when": "during the trace preview: the overlay's surface is mapped and Konsole has not been launched yet, so the click does not compete with the summon for focus",
+      "presses_received_by_neighbour": [
+        {
+          "monotonic_ns": 81288797572407,
+          "n_press": 1,
+          "surface_xy": [
+            340.0,
+            572.0
+          ]
+        }
+      ],
+      "overlay_input_region": "empty (set in engine/spell-overlay/src/wl.rs)"
+    },
+    "focus": {
+      "at_ms": 1988.48,
+      "active_class": "org.kde.konsole"
+    },
+    "picture": {
+      "file": "capture_composite.mp4",
+      "fps": 60,
+      "frames": 193,
+      "source_photographs": 113,
+      "photograph_interval_ms": {
+        "median": 25.43,
+        "p95": 55.01,
+        "max": 90.23
+      },
+      "note": "real time, not resampled by progress: each output frame is the newest ScreenShot2 photograph taken at or before its instant. The nested output is SDR; the photograph rate, not the compositor, limits temporal resolution.",
+      "stills": [
+        {
+          "t_requested_s": 0.0,
+          "t_captured_s": 0.041,
+          "file": "keyframes/comp_t_0.0s.png"
+        },
+        {
+          "t_requested_s": 0.2,
+          "t_captured_s": 0.2205,
+          "file": "keyframes/comp_t_0.2s.png"
+        },
+        {
+          "t_requested_s": 0.5,
+          "t_captured_s": 0.5106,
+          "file": "keyframes/comp_t_0.5s.png"
+        },
+        {
+          "t_requested_s": 1.0,
+          "t_captured_s": 0.9884,
+          "file": "keyframes/comp_t_1.0s.png"
+        },
+        {
+          "t_requested_s": 2.0,
+          "t_captured_s": 1.9921,
+          "file": "keyframes/comp_t_2.0s.png"
+        }
+      ]
+    },
+    "audio": {
+      "recorded": true,
+      "source": "spell-daemon's own PipeWire stream, tapped at its output ports",
+      "onset_hit_at_recording_sample": 66027,
+      "recording_peak_dbfs": -5.0,
+      "clock_anchor": "the onset hit in the recording is placed at the monotonic time the mixer rendered its first sample (CastOnset + last_onset_latency_ms)"
+    },
+    "overlay": {
+      "gpu_frame_ms": {
+        "frames": 126,
+        "max": 0.4806399941444397,
+        "p50": 0.1679600030183792,
+        "p95": 0.4784800112247467,
+        "p99": 0.4805999994277954
+      },
+      "frame_interval_ms": {
+        "frames": 126,
+        "max": 88.39396667480469,
+        "p50": 16.612449645996094,
+        "p95": 23.883159637451172,
+        "p99": 37.722415924072266
+      },
+      "last_swapchain": {
+        "extent_px": [
+          1920,
+          1080
+        ],
+        "format": "R16G16B16A16_SFLOAT",
+        "hdr": true
+      },
+      "last_wake_ms": 43.11234664916992
+    }
+  }
+}

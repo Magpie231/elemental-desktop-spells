@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Helper for capture_composite.sh.
+
+drive     runs inside the nested compositor: starts the furniture windows,
+          spell-daemon and spell-overlay, replays the seeded gesture, and
+          photographs the composited output in real time while the daemon's
+          audio is recorded. Every timestamp is CLOCK_MONOTONIC.
+assemble  builds capture_composite.mp4, the comp_t_*.png stills and the
+          timing report from what `drive` saved.
+"""
+
+import array
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+import wave
+
+import numpy as np
+
+SUMMON_IFACE = "org.elementalspells.KWinSummon1"
+KEYS = (0.0, 0.2, 0.5, 1.0, 2.0)
+STROKE_TO_ONSET_S = 0.79  # where the seeded gesture is recognised; only used to schedule the self-tests
+PORTAL_TEAR_S = 0.18  # the mixer starts the tear whoosh here (T_WHOOSH), 20 ms ahead of the picture's 0.20 s
+
+
+def mono_ns():
+    return time.monotonic_ns()
+
+
+def run_json(cmd, env=None):
+    return json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, env=env).stdout)
+
+
+def drive(work, repo, seed, width, height):
+    import dbus
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    ctx = GLib.MainContext.default()
+
+    def pump():
+        while ctx.pending():
+            ctx.iteration(False)
+
+    bin_dir = os.path.join(repo, "engine", "target", "release")
+    ctl = os.path.join(bin_dir, "spell-ctl")
+    assets = os.path.join(repo, "assets")
+    procs = []
+
+    def spawn(cmd, log, env=None):
+        p = subprocess.Popen(cmd, stdout=open(os.path.join(work, log), "w"), stderr=subprocess.STDOUT, env=env)
+        procs.append(p)
+        return p
+
+    def status():
+        return run_json([ctl, "status", "--json"])
+
+    def fail(msg):
+        for p in reversed(procs):
+            p.terminate()
+        sys.exit("composite capture: " + msg)
+
+    for _ in range(100):
+        try:
+            version = int(dbus.Interface(bus.get_object("org.kde.KWin", "/Effects/ElementalSummon"), SUMMON_IFACE).GetVersion())
+            break
+        except dbus.DBusException:
+            time.sleep(0.1)
+    else:
+        fail("the elemental_summon effect is not loaded")
+    shots = dbus.Interface(bus.get_object("org.kde.KWin", "/org/kde/KWin/ScreenShot2"), "org.kde.KWin.ScreenShot2")
+
+    signals = []
+    bus.add_signal_receiver(lambda uuid, kind, x, y: signals.append({"signal": "SummonStarted", "monotonic_ns": mono_ns(), "window": str(uuid), "origin_px": [float(x), float(y)]}), "SummonStarted", SUMMON_IFACE)
+    bus.add_signal_receiver(lambda uuid, kind: signals.append({"signal": "SummonCompleted", "monotonic_ns": mono_ns(), "window": str(uuid)}), "SummonCompleted", SUMMON_IFACE)
+
+    # Desktop furniture.
+    click_log = os.path.join(work, "neighbor_clicks.jsonl")
+    open(click_log, "w").close()
+    qa_window = os.path.join(repo, "tools", "qa_window.py")
+    spawn([sys.executable, qa_window, "backdrop"], "backdrop.log")
+    time.sleep(1.5)
+    spawn([sys.executable, qa_window, "neighbor", click_log], "neighbor.log")
+    time.sleep(1.5)
+
+    # The runtime. Audio goes to the user's real PipeWire (the wrapper passes
+    # its sockets in), so the take is audible, like tools/replay_gesture.sh.
+    env = dict(os.environ)
+    summon_cmd = "konsole --separate --workdir / -p TerminalColumns=96 -p TerminalRows=28 -e env PS1=arcane-rift$ bash --norc --noprofile"
+    daemon = spawn([os.path.join(bin_dir, "spell-daemon"), "--no-evdev", "--assets", assets, "--summon-cmd", summon_cmd], "daemon.log", env)
+    for _ in range(60):
+        try:
+            status()
+            break
+        except Exception:
+            time.sleep(0.1)
+    else:
+        fail("spell-daemon did not start: " + open(os.path.join(work, "daemon.log")).read()[-400:])
+    overlay = spawn([os.path.join(bin_dir, "spell-overlay"), "--assets", assets], "overlay.log")
+    time.sleep(1.2)
+    if overlay.poll() is not None:
+        fail("spell-overlay exited: " + open(os.path.join(work, "overlay.log")).read()[-400:])
+    st = status()
+    if st["inhibited"]:
+        fail("the nested daemon is inhibited: %s" % st["reasons"])
+    if st["kwin"]["summon_effect_version"] != 1:
+        fail("spell-daemon does not see the summon effect")
+    setup = {"summon_protocol_version": version, "hero": st["kwin"]["hero"], "windows_before_cast": st["kwin"]["windows"], "active_class_before": st["kwin"]["active_class"]}
+
+    # Open the audio stream (a short silent-ish sweep, no cast) so that it
+    # exists as a PipeWire node, then record that node and nothing else.
+    subprocess.run([ctl, "sweep", "--duration", "0.3"], capture_output=True)
+    time.sleep(0.4)
+    wav = os.path.join(work, "audio.wav")
+    rec_name = "spell-composite-capture-%d" % os.getpid()
+    recorder = spawn(["pw-record", "-P", "{ node.name=%s node.autoconnect=false }" % rec_name, "--rate", "48000", "--channels", "2", wav], "recorder.log")
+
+    def ports():
+        dump = run_json(["pw-dump"])
+        nodes = {o["id"]: o["info"]["props"] for o in dump if o.get("type") == "PipeWire:Interface:Node" and "info" in o}
+        src = [i for i, p in nodes.items() if str(p.get("application.process.id")) == str(daemon.pid) and "Output" in str(p.get("media.class", ""))]
+        dst = [i for i, p in nodes.items() if p.get("node.name") == rec_name]
+        found = {}
+        for o in dump:
+            if o.get("type") != "PipeWire:Interface:Port":
+                continue
+            p = o["info"]["props"]
+            if src and p.get("node.id") == src[0] and o["info"]["direction"] == "output":
+                found["out_" + p.get("audio.channel", "?")] = o["id"]
+            if dst and p.get("node.id") == dst[0] and o["info"]["direction"] == "input":
+                found["in_" + p.get("audio.channel", "?")] = o["id"]
+        return found
+
+    for _ in range(40):
+        pt = ports()
+        if all(k in pt for k in ("out_FL", "out_FR", "in_FL", "in_FR")):
+            break
+        time.sleep(0.1)
+    else:
+        fail("could not find the daemon's audio ports to record: %s" % pt)
+    for ch in ("FL", "FR"):
+        subprocess.run(["pw-link", str(pt["out_" + ch]), str(pt["in_" + ch])], check=True)
+    time.sleep(0.5)
+
+    def capture():
+        r, w = os.pipe()
+        t0 = mono_ns()
+        meta = shots.CaptureWorkspace({"native-resolution": True}, dbus.types.UnixFd(w))
+        os.close(w)
+        t1 = mono_ns()
+        chunks = []
+        while True:
+            chunk = os.read(r, 1 << 20)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        os.close(r)
+        w_, h_, stride, fmt = int(meta["width"]), int(meta["height"]), int(meta["stride"]), int(meta["format"])
+        img = np.frombuffer(b"".join(chunks), dtype=np.uint8)[: stride * h_].reshape(h_, stride)[:, : w_ * 4].reshape(h_, w_, 4)
+        if fmt in (4, 5, 6):
+            img = img[:, :, [2, 1, 0]]
+        elif fmt in (16, 17, 18):
+            img = img[:, :, :3]
+        else:
+            fail("unexpected screenshot pixel format %d" % fmt)
+        return t0, t1, np.ascontiguousarray(img)
+
+    # --- the take -------------------------------------------------------------
+    frames = []
+    t_begin = mono_ns()
+    replay_out = open(os.path.join(work, "replay.json"), "w")
+    replay = subprocess.Popen([ctl, "replay", "--seed", str(seed), "--json"], stdout=replay_out)
+    # The click-through test clicks the neighbouring window while the overlay
+    # is mapped for the trace preview and before the cast launches Konsole:
+    # a click after the launch would be newer user activity than the new
+    # window, and KWin's focus-stealing prevention would rightly leave the
+    # focus on the clicked window.
+    click_xy = (1520, 800)
+    click_at = None
+    watch = subprocess.Popen([ctl, "watch"], stdout=subprocess.PIPE)
+    procs.append(watch)
+    os.set_blocking(watch.stdout.fileno(), False)
+    watched = b""
+    focus_at = t_begin + int((STROKE_TO_ONSET_S + 2.0) * 1e9)
+    end_at = t_begin + int((STROKE_TO_ONSET_S + 2.45) * 1e9)
+    click = None
+    focus = None
+    while True:
+        t0, t1, img = capture()
+        name = "frame_%04d.npy" % len(frames)
+        np.save(os.path.join(work, name), img)
+        frames.append({"file": name, "request_ns": t0, "reply_ns": t1})
+        pump()
+        now = mono_ns()
+        if click_at is None:
+            watched += watch.stdout.read() or b""
+            if b"TracePreview" in watched:
+                click_at = now + 40_000_000
+        if click is None and click_at is not None and now >= click_at:
+            before = mono_ns()
+            subprocess.run([os.path.join(bin_dir, "spell-poke"), "click", str(click_xy[0]), str(click_xy[1])], capture_output=True)
+            click = {"sent_ns": before, "done_ns": mono_ns(), "global_xy": list(click_xy)}
+        if focus is None and now >= focus_at:
+            s = status()
+            focus = {"monotonic_ns": mono_ns(), "active_class": s["kwin"]["active_class"], "windows": s["kwin"]["windows"]}
+        if now >= end_at:
+            break
+    replay.wait()
+    replay_out.close()
+    pump()
+    time.sleep(0.8)  # let the overlay go back to sleep and write its telemetry
+    st_end = status()
+    recorder.send_signal(2)
+    recorder.wait()
+    overlay_tele = json.load(open(os.path.join(os.environ["XDG_RUNTIME_DIR"], "elemental-spells", "overlay_telemetry.json")))
+    clicks = [json.loads(line) for line in open(click_log) if line.strip()]
+    json.dump({
+        "seed": seed, "size_px": [width, height], "setup": setup, "t_begin_ns": t_begin, "frames": frames, "signals": signals,
+        "click": click, "neighbor_clicks": clicks, "focus_check": focus, "status_end": st_end, "overlay": overlay_tele,
+        "click_xy": list(click_xy),
+    }, open(os.path.join(work, "drive.json"), "w"), indent=1)
+    for p in reversed(procs):
+        if p.poll() is None:
+            p.terminate()
+    for p in procs:
+        try:
+            p.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
+def find_onset(path):
+    """Index of the sample where the cast's onset hit starts in the recording."""
+    w = wave.open(path)
+    n, rate = w.getnframes(), w.getframerate()
+    pcm = np.frombuffer(w.readframes(n), dtype=np.int16).reshape(-1, 2).astype(np.float32) / 32768.0
+    mono = np.abs(pcm).max(axis=1)
+    peak = float(mono.max()) if n else 0.0
+    if peak < 0.01:
+        return None, rate, pcm
+    loud = int(np.argmax(mono >= 0.25 * peak))
+    # Walk back to where the hit leaves the level of what preceded it.
+    floor = max(float(mono[max(loud - rate // 5, 0):max(loud - rate // 50, 1)].max()), 0.02 * peak)
+    start = loud
+    while start > 0 and loud - start < rate // 50 and mono[start - 1] > floor:
+        start -= 1
+    return start, rate, pcm
+
+
+def assemble(work, out_dir, fps):
+    d = json.load(open(os.path.join(work, "drive.json")))
+    replay = json.load(open(os.path.join(work, "replay.json")))
+    if not replay.get("cast"):
+        sys.exit("composite capture: the replay did not cast")
+    onset = replay["cast_onset_ns"]
+    frames = d["frames"]
+    # A screenshot shows the scene as composited between its request and its reply.
+    stamps = np.array([(f["request_ns"] + f["reply_ns"]) / 2 for f in frames])
+    rel = lambda ns: round((ns - onset) * 1e-6, 2)  # noqa: E731
+
+    cache = {}
+
+    def frame(i):
+        if i not in cache:
+            cache.clear()
+            cache[i] = np.load(os.path.join(work, frames[i]["file"]))
+        return cache[i]
+
+    height, width = frame(0).shape[:2]
+    t_v0 = stamps[0]
+    duration = (stamps[-1] - t_v0) * 1e-9
+    total = int(duration * fps)
+
+    # Audio: place the recording on the same clock through the cast's onset hit.
+    audio = d["status_end"]["audio"]
+    first_audio_ns = onset + audio["last_onset_latency_ms"] * 1e6
+    wav = os.path.join(work, "audio.wav")
+    anchor, rate, pcm = find_onset(wav)
+    audio_args, audio_info = [], {"recorded": False}
+    if anchor is not None:
+        wav_t0_ns = first_audio_ns - anchor / rate * 1e9  # monotonic time of sample 0
+        lead = (t_v0 - wav_t0_ns) * 1e-9  # seconds of recording before the first video frame
+        trimmed = os.path.join(work, "audio_aligned.wav")
+        start = max(int(round(lead * rate)), 0)
+        pad = max(int(round(-lead * rate)), 0)
+        out = np.concatenate([np.zeros((pad, 2), np.float32), pcm[start:]])[: int(duration * rate)]
+        with wave.open(trimmed, "w") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes((np.clip(out, -1, 1) * 32767).astype(np.int16).tobytes())
+        audio_args = ["-i", trimmed]
+        audio_info = {
+            "recorded": True,
+            "source": "spell-daemon's own PipeWire stream, tapped at its output ports",
+            "onset_hit_at_recording_sample": int(anchor),
+            "recording_peak_dbfs": round(20 * math.log10(float(np.abs(pcm).max())), 1),
+            "clock_anchor": "the onset hit in the recording is placed at the monotonic time the mixer rendered its first sample (CastOnset + last_onset_latency_ms)",
+        }
+
+    clip = os.path.join(out_dir, "capture_composite.mp4")
+    cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (width, height), "-r", str(fps), "-i", "-"] + audio_args
+    cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p"]
+    if audio_args:
+        cmd += ["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "256k", "-af", "apad", "-shortest"]
+    cmd += ["-movflags", "+faststart", clip]
+    enc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    for n in range(total):
+        t = t_v0 + n / fps * 1e9
+        # The newest photograph taken at or before this instant: nothing is shown early.
+        i = max(int(np.searchsorted(stamps, t, side="right")) - 1, 0)
+        enc.stdin.write(frame(i).tobytes())
+    enc.stdin.close()
+    if enc.wait() != 0:
+        sys.exit("composite capture: ffmpeg could not encode the clip")
+
+    key_dir = os.path.join(out_dir, "keyframes")
+    os.makedirs(key_dir, exist_ok=True)
+    stills = []
+    for k in KEYS:
+        i = int(np.argmin(np.abs(stamps - (onset + k * 1e9))))
+        path = os.path.join(key_dir, "comp_t_%.1fs.png" % k)
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (width, height), "-i", "-", "-frames:v", "1", path],
+                       input=frame(i).tobytes(), check=True)
+        stills.append({"t_requested_s": k, "t_captured_s": round((stamps[i] - onset) * 1e-9, 4), "file": os.path.relpath(path, out_dir)})
+
+    ov = d["overlay"]
+    same_cast = ov.get("last_cast_onset_ns") == onset
+    started = next((s for s in d["signals"] if s["signal"] == "SummonStarted"), None)
+    completed = next((s for s in d["signals"] if s["signal"] == "SummonCompleted"), None)
+    preview = next((e for e in replay["events"] if e["phase"] == "TracePreview"), None)
+    gaps = np.diff(stamps) * 1e-6
+    click = d["click"]
+    hits = [c for c in d["neighbor_clicks"] if click and click["sent_ns"] - 5e6 <= c["monotonic_ns"] <= click["done_ns"] + 50e6]
+    first_frame_ms = ov.get("last_cast_onset_to_first_frame_ms") if same_cast else None
+    tear_ms = ov.get("last_cast_onset_to_first_tear_frame_ms") if same_cast else None
+    audio_ms = audio["last_onset_latency_ms"]
+    focus = d["focus_check"]
+    timeline = {
+        "clock": "CLOCK_MONOTONIC, milliseconds relative to CastOnset",
+        "stroke_start": rel(replay["stroke_start_ns"]),
+        "trace_preview": rel(preview["timestamp_ns"]) if preview else None,
+        "cast_onset": 0.0,
+        "first_audio_sample_rendered": round(audio_ms, 2),
+        "overlay_first_frame": first_frame_ms,
+        "overlay_first_tear_frame": tear_ms,
+        "audio_tear_whoosh_rendered": round(audio_ms + PORTAL_TEAR_S * 1000, 2),
+        "kwin_summon_started": rel(started["monotonic_ns"]) if started else None,
+        "kwin_summon_completed": rel(completed["monotonic_ns"]) if completed else None,
+        "overlay_surface_mapped": rel(ov["last_wake_ns"]) if ov.get("last_wake_ns") else None,
+        "click_sent": rel(click["sent_ns"]) if click else None,
+        "click_received_by_neighbour": rel(hits[0]["monotonic_ns"]) if hits else None,
+        "focus_checked": rel(focus["monotonic_ns"]) if focus else None,
+    }
+    sync = {
+        "tear_picture_minus_tear_audio_ms": round(tear_ms - (audio_ms + PORTAL_TEAR_S * 1000), 2) if tear_ms is not None else None,
+        "first_frame_minus_first_audio_ms": round(first_frame_ms - audio_ms, 2) if first_frame_ms is not None else None,
+        "note": "audio times are when the mixer rendered the sample into the device callback; picture times are when the overlay submitted the frame. "
+                "The PipeWire quantum and the display's scan-out come after these and are not in this capture.",
+    }
+    checks = {
+        "trace_preview_before_onset": bool(preview and preview["timestamp_ns"] < onset),
+        "summon_started": started is not None,
+        "summon_completed": completed is not None,
+        "overlay_mapped_before_click": bool(click and ov.get("last_wake_ns") and ov["last_wake_ns"] < click["sent_ns"]),
+        "click_reached_window_under_overlay": len(hits) == 1,
+        "konsole_focused_at_2s": bool(focus and focus["active_class"] == "org.kde.konsole"),
+        "tear_picture_within_25ms_of_tear_audio": sync["tear_picture_minus_tear_audio_ms"] is not None and abs(sync["tear_picture_minus_tear_audio_ms"]) <= 25.0,
+        "audio_recorded": audio_info["recorded"],
+    }
+    report = {
+        "what": "one take in a nested kwin_wayland --virtual: elemental_summon effect, spell-daemon, spell-overlay on a real layer-shell surface, "
+                "a split light/dark backdrop, a neighbouring window, the seeded replay and the Konsole it summons",
+        "seed": d["seed"],
+        "size_px": [width, height],
+        "asset_tier": {"visual": ov["asset_tier"], "audio": audio["tier"]},
+        "setup": d["setup"],
+        "checks": checks,
+        "pass": all(checks.values()),
+        "timeline_ms": timeline,
+        "sync": sync,
+        "click_through": {
+            "method": "org_kde_kwin_fake_input pointer click while the overlay's layer surface is mapped; the neighbouring window logs the presses it receives",
+            "global_xy": d["click_xy"],
+            "when": "during the trace preview: the overlay's surface is mapped and Konsole has not been launched yet, so the click does not compete with the summon for focus",
+            "presses_received_by_neighbour": hits,
+            "overlay_input_region": "empty (set in engine/spell-overlay/src/wl.rs)",
+        },
+        "focus": {"at_ms": timeline["focus_checked"], "active_class": focus["active_class"] if focus else None},
+        "picture": {
+            "file": os.path.relpath(clip, out_dir),
+            "fps": fps,
+            "frames": total,
+            "source_photographs": len(frames),
+            "photograph_interval_ms": {"median": round(float(np.median(gaps)), 2), "p95": round(float(np.percentile(gaps, 95)), 2), "max": round(float(gaps.max()), 2)},
+            "note": "real time, not resampled by progress: each output frame is the newest ScreenShot2 photograph taken at or before its instant. "
+                    "The nested output is SDR; the photograph rate, not the compositor, limits temporal resolution.",
+            "stills": stills,
+        },
+        "audio": audio_info,
+        "overlay": {k: ov.get(k) for k in ("gpu_frame_ms", "frame_interval_ms", "last_swapchain", "last_wake_ms")},
+    }
+    json.dump(report, open(os.path.join(work, "composite_report.json"), "w"), indent=2)
+    print(json.dumps({"pass": report["pass"], "checks": checks, "timeline_ms": timeline, "sync": sync, "picture": {k: report["picture"][k] for k in ("frames", "source_photographs", "photograph_interval_ms")},
+                      "stills": [s["t_captured_s"] for s in stills]}, indent=2))
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "drive":
+        drive(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]))
+    elif sys.argv[1] == "assemble":
+        assemble(sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    else:
+        sys.exit("usage: composite_capture.py drive|assemble ...")

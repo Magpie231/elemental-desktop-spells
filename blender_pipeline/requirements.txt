@@ -1,0 +1,11 @@
+imagecodecs==2026.11.11
+ispc-texcomp==1.0.1
+matplotlib==3.11.2
+numpy==2.5.5
+opencolorio==2.6.0
+opencv-contrib-python-headless==5.1.0.95
+openexr==3.5.5
+pedalboard==0.9.26
+pillow==13.0.0
+scipy==1.18.1
+soundfile==0.14.0

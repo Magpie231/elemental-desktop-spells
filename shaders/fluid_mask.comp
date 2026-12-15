@@ -1,0 +1,31 @@
+#version 460
+// Rasterise the live KWin window rects into the solid-collider mask.
+// Runs only when the window list changes.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0, r8) uniform writeonly image2D maskDst;
+layout(binding = 1, std140) uniform Rects {
+    ivec4 rect[128]; // x, y, w, h in hero px
+};
+
+layout(push_constant) uniform Push {
+    vec2 heroPx;
+    int count;
+} pc;
+
+void main() {
+    ivec2 size = imageSize(maskDst);
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(c, size))) return;
+    vec2 p = (vec2(c) + 0.5) / vec2(size) * pc.heroPx;
+    float solid = 0.0;
+    for (int i = 0; i < pc.count; i++) {
+        vec2 lo = vec2(rect[i].xy);
+        vec2 hi = lo + vec2(rect[i].zw);
+        if (all(greaterThanEqual(p, lo)) && all(lessThan(p, hi))) {
+            solid = 1.0;
+            break;
+        }
+    }
+    imageStore(maskDst, c, vec4(solid));
+}

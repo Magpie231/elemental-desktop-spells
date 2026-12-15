@@ -1,0 +1,26 @@
+[package]
+name = "spell-daemon"
+description = "Pointer ingestion, gesture recognition, fullscreen inhibitor and KWin bridge for Elemental Desktop Spells"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "spell_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spell-daemon"
+path = "src/main.rs"
+
+[[bin]]
+name = "spell-ctl"
+path = "src/bin/spell-ctl.rs"
+
+[dependencies]
+spell-ipc = { path = "../spell-ipc" }
+spell-audio = { path = "../audio" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

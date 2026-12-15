@@ -1,0 +1,8 @@
+# The overlay's build script compiles the GLSL in ../shaders with shaderc.
+# Debian's libshaderc1 ships the runtime library (libshaderc.so.1) without the
+# libshaderc_shared.so name shaderc-sys looks for, so third_party/shaderc/ holds a symlink to it.
+# Where that library is absent shaderc-sys builds its bundled copy instead;
+# the policy override lets that copy configure under CMake 4.
+[env]
+SHADERC_LIB_DIR = { value = "third_party/shaderc", relative = true }
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

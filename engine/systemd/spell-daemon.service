@@ -1,0 +1,19 @@
+[Unit]
+Description=Elemental Desktop Spells: gesture daemon
+Documentation=https://github.com/Magpie231/elemental-desktop-spells
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# Ask PipeWire for a 2.67 ms node latency. The graph still runs at no less
+# than its own clock.min-quantum.
+Environment=PIPEWIRE_LATENCY=128/48000
+ExecStart=%h/.local/bin/spell-daemon --assets %h/.local/share/elemental-spells/assets
+Restart=on-failure
+RestartSec=2
+# The Konsole summoned by a cast must outlive a daemon restart.
+KillMode=process
+Slice=app.slice
+
+[Install]
+WantedBy=graphical-session.target
