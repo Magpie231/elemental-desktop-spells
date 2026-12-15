@@ -5,7 +5,32 @@ import numpy as np
 from gen_blackbody_lut import thermal_ramp
 from rift_layers import plate, smooth
 
-PEAK = {"fire_plume": 13.8, "fire_burst": 15.7, "fire_embers": 11.0}
+# A 10.9 target keeps the narrow rim close to 11 after BC6H quantization.
+PEAK = {"fire_plume": 13.8, "fire_burst": 15.7, "fire_embers": 10.9}
+
+
+def burst_coordinates(frame):
+    # Apply the same curling flow to all camera passes before optical
+    # flow estimation. Shearing perpendicular to each wave preserves projected area.
+    y, x = np.indices((504, 504), dtype="f")
+    seconds = (frame - 1) / 30
+    k = 0.34 + 0.38 * smooth(seconds / 0.3)
+    for dx, dy, scale, speed, amount in [
+        (0.6, 0.8, 47, -1.9, 21),
+        (-0.8, 0.6, 27, 2.9, 15),
+        (0.28, -0.96, 18, 3.4, 11),
+        (0.96, 0.28, 12, 3.1, 6),
+        (0, 1, 8, -4.3, 4),
+        (0.8, -0.6, 5, -5.2, 2.3),
+    ]:
+        phase = (x * dx + y * dy) / scale + speed * seconds
+        distance = k * amount * np.sin(phase)
+        x -= distance * dy
+        y += distance * dx
+    # Sample the 432 px crop directly, leaving room for the outer eddies.
+    x = 36 + (x + 0.5) * 432 / 504 - 0.5
+    y = 36 + (y + 0.5) * 432 / 504 - 0.5
+    return x, y
 
 
 class FireLayers:
@@ -24,12 +49,10 @@ class FireLayers:
     def compose(self, passes, frame):
         alpha, light, emission = plate(passes)
         if self.burst and self.hero:
-            # One static crop on all camera passes, before flow estimation.
-            # The smaller Hero voxels resolve a more compact shock front.
+            x, y = burst_coordinates(frame)
+
             def frame_pass(data):
-                return cv2.resize(
-                    data[36:-36, 36:-36], alpha.shape[::-1], interpolation=cv2.INTER_LINEAR
-                )
+                return cv2.remap(data, x, y, cv2.INTER_LINEAR)
 
             alpha, light, emission = map(frame_pass, (alpha, light, emission))
         t = frame - 1
@@ -39,6 +62,10 @@ class FireLayers:
         if self.burst:
             flash = 1 - smooth((t - 4) / 15)
             heat = (0.56 + 0.44 * flash) * (energy / self.burst_white) ** (2.85 - 1.10 * flash)
+            if self.hero:
+                # The crossing jets keep feeding the centre. Cool through
+                # the release cue, then leave only soot after frame 50.
+                heat *= (1 - 0.86 * smooth((t - 9) / 18)) * (1 - smooth((t - 38) / 12))
             fade = 1 - smooth((t - 30) / 33)
         else:
             heat = 0.60 * (energy / 4.47) ** 3.0

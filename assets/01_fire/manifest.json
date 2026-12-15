@@ -24,13 +24,13 @@
         "mv": "fire_embers_mv.ktx2"
       },
       "sha256": {
-        "fire_embers_rlt_a.ktx2": "b1851f1d0f4ac46e2a4fe347b19d7d0a60556896e93556802b0e9d69cba8b4cb",
-        "fire_embers_bbf_e.ktx2": "e77576590610b1d9399187eb63d7c07acbf2d0b4aee501f68b82a36e4e66d2f4",
-        "fire_embers_emissive_hdr.ktx2": "d13731ff6d8da940b701699253685d57f5928b18dbb7a7b87415c2eeb2f859d4",
-        "fire_embers_mv.ktx2": "c5067fd01c2d97e4d72c408606640f6c45c04db4f36ccbd55950d9896da1277c"
+        "fire_embers_rlt_a.ktx2": "9c7b44fc42b4a803662c68afd246c5388d808966c19aff9574189c6c85d2af5e",
+        "fire_embers_bbf_e.ktx2": "e12d4303a234a0cd02f718a6482406e9669da39b145008ce89f459b0f9325374",
+        "fire_embers_emissive_hdr.ktx2": "f6f8096d2810d0198b136b1d3a428c3e1fce15b998d4ea246a42457529c80a35",
+        "fire_embers_mv.ktx2": "525fe454d468e9ccd856421049ccea3de99c3c23249946ba1959a24dcb8b6b66"
       },
-      "hdr_peak_radiance": 11.0,
-      "mv_max_displacement_px": 28.811443328857422
+      "hdr_peak_radiance": 10.9,
+      "mv_max_displacement_px": 19.053314208984375
     },
     "fire_burst": {
       "atlas_grid": {
@@ -49,17 +49,17 @@
         "mv": "fire_burst_mv.ktx2"
       },
       "sha256": {
-        "fire_burst_rlt_a.ktx2": "7fcec8e219e9c3f17b88bce733159181ca2a78e8e298f2ae672ca29132be6c21",
-        "fire_burst_bbf_e.ktx2": "1741cb8234e5b5639deeb937f3f486c2bfb9e0d9d70c911c909b53e85f062292",
-        "fire_burst_emissive_hdr.ktx2": "92afd146d4c47d49ba06ae9ff74fff5b10e23d8718a4d0fb270709cb2721c63e",
-        "fire_burst_mv.ktx2": "5494fbadae3fdd726fd62893224a4d884f4e15534544d945af630ad2c2ea853d"
+        "fire_burst_rlt_a.ktx2": "3d11879997607e92b8360e0a78a4b6445cadcd2f74f160f179661850a6ad1915",
+        "fire_burst_bbf_e.ktx2": "1ffa704da3f4554977bd3358b13c453d27b738a07309d0a8b027d807c5e6cb84",
+        "fire_burst_emissive_hdr.ktx2": "0f2592883ce01d9c458089946d2c4ffe319b68924c766b0c523f761744d2e5ba",
+        "fire_burst_mv.ktx2": "f3c0c93ddef5f0b05bfd5c84fb6299f4918fbf797277f04d9dedb122b2b9d922"
       },
       "temperature_kelvin_range": [
         800,
         6500
       ],
       "hdr_peak_radiance": 15.7,
-      "mv_max_displacement_px": 22.61412811279297
+      "mv_max_displacement_px": 27.30552101135254
     },
     "fire_plume": {
       "atlas_grid": {

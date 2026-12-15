@@ -63,7 +63,8 @@ tier=preview
 out="blender_pipeline/cache/01_fire/$tier"
 for name in fire_burst fire_plume fire_embers heat_haze_normal
 do
-  blender -b --factory-startup --python-exit-code 1 -P "blender_pipeline/bake_$name.py" -- \
+  flock /tmp/elemental-spells-gpu.lock blender -b --factory-startup --python-exit-code 1 \
+    -P "blender_pipeline/bake_$name.py" -- \
     --tier "$tier" --seed 4301 --out-dir "$out"
 done
 python3 blender_pipeline/pack_assets.py --spell 01_fire --tier "$tier" --seed 4301 --in-dir "$out"
@@ -77,6 +78,30 @@ python3 qa/test_fire.py
 ```
 
 Set `tier=hero` for 128 samples, a 160-cell domain, 3× noise and doubled tile and haze dimensions. Both volume scripts also accept `--vdb-dir` with 64 centered, Z-up VDB files in frame order. Each volume has a separate simulation cache. When baking in parallel use separate working directories for Mantaflow's wavelet tile and gather the EXRs into the packer's input directory. The packer emits the LUT and converts the torus-mapped Cycles height pass into a wrapped OpenGL normal map. To regenerate only the lookup table, run `python3 blender_pipeline/gen_blackbody_lut.py` and repack before committing to update the manifest.
+
+### Rebuild the burst and cinders only
+
+Start from the existing Hero package. Use a fresh output folder and the shared lock for each bake so a runtime benchmark can use the GPU between jobs. The selective pack checks the tier, seed, channel conventions and shared noise hash against the existing manifest. It preserves the plume, haze, LUT and audio entries. Review timing against the approved picture before deciding whether to regenerate Foley.
+
+```sh
+set -e
+out="blender_pipeline/cache/01_fire/polish"
+for name in fire_burst fire_embers
+do
+  flock /tmp/elemental-spells-gpu.lock blender -b --factory-startup -t 12 --python-exit-code 1 \
+    -P "blender_pipeline/bake_$name.py" -- --tier hero --seed 4301 --out-dir "$out"
+done
+python3 blender_pipeline/pack_assets.py --spell 01_fire --tier hero --seed 4301 \
+  --in-dir "$out" --only fire_burst fire_embers
+cp "$out/fire_burst_preview.mp4" qa/01_fire/
+python3 qa/verify_assets.py --spell 01_fire
+python3 qa/01_fire/measure_polish.py
+python3 qa/verify_audio.py --spell 01_fire
+python3 qa/test_fire.py
+python3 qa/test_astra.py
+```
+
+### Runtime channels
 
 The LUT samples 800–6500 K at 256 uniformly spaced temperatures. Four identical rows fit a BC6H block. Sample the center row at `u = (0.5 + 255 * temperature) / 256` with clamping. The volume `bbf_e.A` channel stores normalized artistic temperature calibrated from the integrated Cycles flame pass. It drives the LUT. The RGB atlas already contains premultiplied HDR emission. The cinder scalar is normalized peak emission. The renderer should spawn successive plume instances while channeling. These are finite sequences, so wrapping the last frame back to the first would restart ignition.
 

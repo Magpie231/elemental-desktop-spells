@@ -173,6 +173,12 @@ def main():
     parser.add_argument("--spell", choices=[SPELL, "01_fire"], default=SPELL)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--in-dir", type=Path, required=True)
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        choices=["fire_burst", "fire_embers"],
+        help="Update selected fire flipbooks in an existing same-tier, same-seed package",
+    )
     args = parser.parse_args()
     cv2.setNumThreads(6)
     folder = args.in_dir
@@ -197,9 +203,23 @@ def main():
         if fire
         else [("spark_embers", 4), ("rift_vortex", 8)]
     )
+    if args.only:
+        if not fire:
+            parser.error("--only requires --spell 01_fire")
+        existing = json.loads((out / "manifest.json").read_text())
+        for key, value in manifest.items():
+            if key != "flipbooks" and existing.get(key) != value:
+                parser.error(f"Partial pack cannot change {key}")
+        if set(existing["flipbooks"]) != {name for name, _ in sequences}:
+            parser.error("Missing fire sequence in existing manifest")
+        manifest = existing
+        sequences = [item for item in sequences if item[0] in args.only]
     for name, grid in sequences:
         manifest["flipbooks"][name] = flipbook(folder, out, name, grid, grid * 32 * factor)
-    if fire:
+    if args.only:
+        if "fire_burst" in args.only:
+            movie(folder, "fire_burst")
+    elif fire:
         from gen_blackbody_lut import generate
 
         manifest["lut"] = {"blackbody_lut": generate(out)}
