@@ -1,0 +1,9 @@
+{
+    "KPlugin": {
+        "Category": "Appearance",
+        "Description": "Materialises a newly mapped window out of an arcane rift when spell-daemon asks for it over D-Bus",
+        "EnabledByDefault": true,
+        "License": "GPL",
+        "Name": "Elemental Summon"
+    }
+}
