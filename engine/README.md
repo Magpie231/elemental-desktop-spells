@@ -257,9 +257,11 @@ GPU frame time percentiles from Vulkan timestamp queries, frame intervals,
 wake time and cast-onset-to-first-frame latency.
 
 **Offscreen.** `spell-overlay --offscreen DIR [--size WxH] [--seed N]
-[--keys T,...]` renders one cast with no compositor at a fixed 120 Hz step
-through the same passes, writes the keyframes as PPM (SDR, over black) and
-prints GPU timings.
+[--keys T,...] [--raw-video FILE]` renders one cast with no compositor at a
+fixed 120 Hz step through the same passes, writes the keyframes as PPM (SDR,
+over black), optionally every frame as raw RGBA8, and prints GPU timings.
+`tools/replay_gesture.sh` uses it for the picture of `capture.mp4`, because
+`wf-recorder` cannot record on KWin.
 
 Not implemented: desktop refraction behind the rift. It needs a live copy
 of the desktop (PipeWire screencast through the portal, which asks for

@@ -41,6 +41,7 @@ struct Args {
     size: (u32, u32),
     seed: u32,
     keys: Vec<f32>,
+    raw_video: Option<PathBuf>,
 }
 
 fn usage() -> ! {
@@ -54,7 +55,8 @@ fn usage() -> ! {
          \x20 --offscreen DIR        no window: render one cast at a fixed 120 Hz step, write\n\
          \x20                        keyframes (t_<s>s.ppm, SDR over black) and offscreen.json to DIR\n\
          \x20 --size WxH --seed N    offscreen target size (default 3840x2160) and cast seed (4201)\n\
-         \x20 --keys T,T,...         offscreen keyframe times in seconds (default 0.0,0.2,0.5,1.0,2.0)"
+         \x20 --keys T,T,...         offscreen keyframe times in seconds (default 0.0,0.2,0.5,1.0,2.0)\n\
+         \x20 --raw-video FILE       offscreen: also write every frame to FILE (a FIFO, usually) as raw RGBA8, 120 fps"
     );
     std::process::exit(2)
 }
@@ -70,6 +72,7 @@ fn parse_args() -> Args {
         size: (3840, 2160),
         seed: 4201,
         keys: vec![0.0, 0.2, 0.5, 1.0, 2.0],
+        raw_video: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -89,6 +92,7 @@ fn parse_args() -> Args {
             "--sdr-white-nits" => a.sdr_white_nits = val().parse().unwrap_or_else(|_| usage()),
             "--offscreen" => a.offscreen = Some(PathBuf::from(val())),
             "--keys" => a.keys = val().split(',').map(|k| k.parse().unwrap_or_else(|_| usage())).collect(),
+            "--raw-video" => a.raw_video = Some(PathBuf::from(val())),
             "--seed" => a.seed = val().parse().unwrap_or_else(|_| usage()),
             "--size" => {
                 let v = val();
@@ -343,6 +347,7 @@ struct Stats {
     casts: u64,
     last_first_frame_ms: Option<f32>,
     last_wake_ms: Option<f32>,
+    last_swapchain: Option<Value>,
 }
 
 fn percentile(v: &[f32], p: f32) -> Option<f32> {
@@ -388,6 +393,7 @@ impl App {
         }
         let vk_surface = self.renderer.gpu.wl_surface(display, surface)?;
         let swap = self.renderer.create_swap(vk_surface, self.args.hdr.unwrap_or(true))?;
+        self.stats.last_swapchain = Some(json!({"format": format!("{:?}", swap.format), "hdr": swap.hdr, "extent_px": [swap.extent.width, swap.extent.height]}));
         self.swap = Some(swap);
         self.rects_dirty = true;
         self.last_frame_ns = 0;
@@ -416,7 +422,7 @@ impl App {
             "inhibited": self.inhibited,
             "gpu": self.renderer.gpu.device_name,
             "output_px": [self.renderer.w, self.renderer.h],
-            "swapchain": self.swap.as_ref().map(|s| json!({"format": format!("{:?}", s.format), "hdr": s.hdr})),
+            "last_swapchain": s.last_swapchain,
             "asset_tier": self.renderer.assets.tier,
             "gpu_frame_ms": pct(&s.gpu_ms),
             "frame_interval_ms": pct(&s.interval_ms),
@@ -532,6 +538,10 @@ fn offscreen(args: &Args, dir: &std::path::Path) -> Result<(), String> {
     let step_ns = 1_000_000_000u64 / 120;
     let (mut gpu_ms, mut keys, mut idle_at) = (Vec::new(), Vec::new(), None);
     let mut rects_once = Some(Vec::<[i32; 4]>::new());
+    let mut video = match &args.raw_video {
+        Some(path) => Some(std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?),
+        None => None,
+    };
     for i in 0..=260u64 {
         let now = base + i * step_ns;
         let t = (i * step_ns) as f32 * 1e-9;
@@ -544,8 +554,13 @@ fn offscreen(args: &Args, dir: &std::path::Path) -> Result<(), String> {
         // Key frames: the first step at or past each key time.
         let key = args.keys.iter().copied().find(|k| t + 0.5 / 120.0 >= *k && !keys.iter().any(|(q, _): &(f32, f64)| q == k));
         let rects = rects_once.take();
-        let px = r.frame_offscreen(&p.desc(1.0 / 120.0, rects.as_deref()), key.is_some())?;
+        let px = r.frame_offscreen(&p.desc(1.0 / 120.0, rects.as_deref()), key.is_some() || video.is_some())?;
         stage.settle(now, fb.energy, p.finished);
+        if let (Some(v), Some(px)) = (video.as_mut(), px.as_ref()) {
+            use std::io::Write;
+            v.write_all(px).map_err(|e| format!("raw video: {e}"))?;
+        }
+        let px = if key.is_some() { px } else { None };
         if let (Some(k), Some(px)) = (key, px) {
             let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
             out.reserve(px.len() / 4 * 3);
@@ -567,6 +582,7 @@ fn offscreen(args: &Args, dir: &std::path::Path) -> Result<(), String> {
         "seed": args.seed,
         "asset_tier": r.assets.tier,
         "step_hz": 120,
+        "frames": 261,
         "gpu_frame_ms": {"p50": pct(0.5), "p95": pct(0.95), "p99": pct(0.99), "max": pct(1.0), "frames": gpu_ms.len()},
         "idle_at_s": idle_at,
         "keyframes": keys.iter().map(|(k, cov)| json!({"t_s": k, "covered_fraction": cov})).collect::<Vec<_>>(),
