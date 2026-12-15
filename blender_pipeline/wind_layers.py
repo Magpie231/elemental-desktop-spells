@@ -48,6 +48,11 @@ class WindLayers:
             x += dx * c - dy * s
             y += dx * s + dy * c
         scale = 0.97 if self.slash else 0.895
+        if size == 504:
+            # The finer gas grid diffuses less. Expand into the margin
+            # after the stroke so the leading tips keep their silhouette.
+            expansion = 0.22 if self.slash else 0.20
+            scale *= 1 - expansion * float(smooth((frame - 20) / 26))
         x = (x * scale + 0.5) * size - 0.5
         y = (y * scale + 0.5) * size - 0.5
 

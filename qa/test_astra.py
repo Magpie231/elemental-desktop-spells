@@ -96,6 +96,10 @@ class Aeromancy(unittest.TestCase):
         self.assertGreater(hz(wave[:3840]), 52)
         self.assertAlmostEqual(hz(wave[-9600:]), 30, delta=2)
         self.assertTrue(np.array_equal(wave, pressure().ravel()))
+        master, rate = sf.read("assets/02_wind_smoke/audio/sub_weight.wav")
+        self.assertEqual(rate, RATE)
+        self.assertEqual(master.shape, wave.shape)
+        self.assertGreater(np.corrcoef(wave, master)[0, 1], 0.9999)
 
     def test_slipstream_direction(self):
         from fire_layers import haze
