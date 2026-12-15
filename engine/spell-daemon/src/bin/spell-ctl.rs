@@ -17,6 +17,8 @@ fn usage() -> ! {
          \x20 replay [--seed N] [--variant 1..4] [--x PX --y PX] [--height PX]\n\
          \x20        [--aspect R] [--duration S] [--respect-windows] [--json]\n\
          \x20                            draw a deterministic 1000 Hz vertical 8 into the daemon\n\
+         \x20 sweep [--from X --to X] [--duration S]\n\
+         \x20                            QA: horizontal pointer sweep (X in 0..1) with the trace bed held\n\
          \x20 cast [--x PX --y PX]       trigger the spell without a gesture (debug)\n\
          \x20 reload-assets              re-read manifests (preview <-> hero swap)\n\
          \x20 debug-overlay on|off       overlay debug HUD"
@@ -183,6 +185,75 @@ fn sleep_until(ns: u64) {
     unsafe { libc::clock_nanosleep(libc::CLOCK_MONOTONIC, libc::TIMER_ABSTIME, &ts, std::ptr::null_mut()) };
 }
 
+/// QA: move the pointer in a straight horizontal line (eased in and out)
+/// across the hero output with the trace bed held, so stereo pan and the bed's loop wrap can
+/// be recorded. Never casts.
+fn sweep(args: &[String]) {
+    let (mut from, mut to, mut duration) = (0.10f32, 0.90f32, 3.2f32);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut num = || it.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or_else(|| usage());
+        match a.as_str() {
+            "--from" => from = num(),
+            "--to" => to = num(),
+            "--duration" => duration = num().clamp(0.1, 20.0),
+            "--json" => {}
+            _ => usage(),
+        }
+    }
+    let c = connect();
+    request(&c, json!({"cmd": "subscribe", "pointer": false}), |v| v["reply"] == "subscribe");
+    let st = request(&c, json!({"cmd": "status"}), |v| v["status"] == "ok");
+    let (w, h) = (st["kwin"]["hero"]["w"].as_f64().unwrap_or(3840.0) as f32, st["kwin"]["hero"]["h"].as_f64().unwrap_or(2160.0) as f32);
+    let wraps_before = st["audio"]["bed_wraps"].as_u64().unwrap_or(0);
+    let casts_before = st["casts"].as_u64().unwrap_or(0);
+    let r = request(&c, json!({"cmd": "inject_replay_start", "seed": 0, "force_bare": true}), |v| v["reply"] == "inject_replay_start");
+    if r["ok"] != true {
+        eprintln!("spell-ctl: daemon refused the sweep (inhibited: {})", st["reasons"]);
+        std::process::exit(1);
+    }
+    request(&c, json!({"cmd": "hold_preview", "duration": duration}), |v| v["reply"] == "hold_preview");
+    let start = now_ns() + 20_000_000;
+    let n = (duration * 1000.0) as u64;
+    let mut pans = Vec::new();
+    for i in 0..=n {
+        let ts = start + i * 1_000_000;
+        sleep_until(ts);
+        // Smootherstep in time: the pointer leaves and arrives at rest, so the
+        // sweep itself has next to no jerk and fires no accent whoosh over the bed.
+        let u = i as f32 / n as f32;
+        let u = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+        let p = PointerSamplePayload {
+            timestamp_ns: ts,
+            x_px: (from + (to - from) * u) * w,
+            y_px: h * 0.5,
+            context_flags: ctx::REPLAY_SYNTHETIC | ctx::OVER_BARE_DESKTOP,
+            ..Default::default()
+        };
+        if c.send(&Msg::Pointer(p), i as u32 + 1).is_err() {
+            break;
+        }
+        // Ten RTPC snapshots along the way.
+        if i % (n / 10).max(1) == 0 {
+            let s = request(&c, json!({"cmd": "status"}), |v| v["status"] == "ok");
+            pans.push(json!({"t_s": i as f64 * 0.001, "x_norm": from + (to - from) * u, "pan": s["audio"]["rtpc"]["pan"], "haas_ms": s["audio"]["rtpc"]["haas_ms"],
+                "bed_gain": s["audio"]["rtpc"]["bed_gain"], "pitch_semitones": s["audio"]["rtpc"]["pitch_semitones"]}));
+        }
+    }
+    let end = now_ns();
+    let st = request(&c, json!({"cmd": "status"}), |v| v["status"] == "ok");
+    let _ = request(&c, json!({"cmd": "inject_replay_stop"}), |v| v["reply"] == "inject_replay_stop");
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let out = json!({
+        "from_x_norm": from, "to_x_norm": to, "duration_s": duration, "mean_speed_px_s": (to - from).abs() * w / duration, "motion": "smootherstep (starts and ends at rest)",
+        "start_ns": start, "end_ns": end, "start_unix": wall - (now_ns() - start) as f64 * 1e-9,
+        "bed_wraps": st["audio"]["bed_wraps"].as_u64().unwrap_or(0) - wraps_before,
+        "casts_during_sweep": st["casts"].as_u64().unwrap_or(0) - casts_before,
+        "snapshots": pans,
+    });
+    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+}
+
 fn replay(args: &[String]) {
     let mut f = Figure8::new(1920.0, 1080.0, 4201);
     let (mut force_bare, mut json_out, mut centre_given) = (true, false, (false, false));
@@ -328,6 +399,7 @@ fn main() {
         }
         "watch" => watch(flag("--pointer")),
         "replay" => replay(&args[1..]),
+        "sweep" => sweep(&args[1..]),
         "cast" => {
             let mut c = json!({"cmd": "cast"});
             if let (Some(x), Some(y)) = (num("--x"), num("--y")) {

@@ -69,6 +69,13 @@ pub struct Telemetry {
     pub whooshes: u32,
     /// Cast command to the first rendered frame of its onset, ns (0 offline).
     pub onset_latency_ns: u64,
+    /// Length of the last inhibitor fade as rendered: frames from the
+    /// inhibit command to exact silence, in ms. 0 when nothing was playing.
+    pub inhibit_fade_ms: f32,
+    /// Peak output level during that fade (0 when nothing was playing).
+    pub inhibit_fade_peak: f32,
+    /// Times the loop bed has wrapped from its loop end to its loop start.
+    pub bed_wraps: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -186,6 +193,8 @@ pub struct Mixer {
     inhibited: bool,
     cancelling: bool,
     pending_cmd_ns: u64,
+    /// Frames rendered since the inhibit command, while its fade is running.
+    fade_frames: Option<u32>,
     pub tele: Telemetry,
 }
 
@@ -215,6 +224,7 @@ impl Mixer {
             inhibited: false,
             cancelling: false,
             pending_cmd_ns: 0,
+            fade_frames: None,
             tele: Telemetry {
                 silent: true,
                 ..Default::default()
@@ -321,7 +331,14 @@ impl Mixer {
                 self.tele.casts += 1;
             }
             Cmd::Cancel => self.cancelling = true,
-            Cmd::Inhibit(on) => self.inhibited = on,
+            Cmd::Inhibit(on) => {
+                if on && !self.inhibited {
+                    self.fade_frames = Some(0);
+                    self.tele.inhibit_fade_ms = 0.0;
+                    self.tele.inhibit_fade_peak = 0.0;
+                }
+                self.inhibited = on;
+            }
             Cmd::Swap(b) => self.pending_bank = Some(b),
         }
     }
@@ -379,6 +396,7 @@ impl Mixer {
             }
             if self.inhibited {
                 self.fade = 0.0;
+                self.fade_frames = None;
             }
         }
         if self.inhibited && self.fade <= 0.0 {
@@ -488,6 +506,7 @@ impl Mixer {
                 self.bed_pos += self.c_rate;
                 if self.bed_pos >= loop1 {
                     self.bed_pos -= loop1 - loop0;
+                    self.tele.bed_wraps += 1;
                 }
             }
 
@@ -545,6 +564,10 @@ impl Mixer {
                 if self.fade <= 0.0 {
                     self.fade = 0.0;
                     self.kill_all();
+                    // A cancel that arrived with the inhibit ends the same fade.
+                    if let Some(n) = self.fade_frames.take() {
+                        self.tele.inhibit_fade_ms = n as f32 * 1000.0 / rate as f32;
+                    }
                     if self.cancelling {
                         self.cancelling = false;
                         self.fade = 1.0;
@@ -556,6 +579,10 @@ impl Mixer {
             let m = MASTER * self.fade;
             frame[0] = soft_clip(l * m);
             frame[1] = soft_clip(r * m);
+            if let Some(n) = self.fade_frames.as_mut() {
+                *n += 1;
+                self.tele.inhibit_fade_peak = self.tele.inhibit_fade_peak.max(frame[0].abs()).max(frame[1].abs());
+            }
         }
         self.tele.voices = self.shots.len() as u32;
         self.tele.bed_gain = self.bed_gain;
@@ -878,6 +905,22 @@ pub(crate) mod tests {
         let three_q = rms(&out[3500..3700], 0);
         assert!(three_q < quarter, "fade is not falling");
         assert!(out[n50 + 2..].iter().all(|v| *v == 0.0), "not silent 50 ms after inhibit");
+        assert!((m.tele.inhibit_fade_ms - 50.0).abs() < 0.1, "fade measured as {} ms", m.tele.inhibit_fade_ms);
+        assert!(m.tele.inhibit_fade_peak > 0.02);
+        // Inhibit together with a cancel (what the daemon sends) measures the same fade.
+        let mut m2 = Mixer::new(
+            bank(|b| {
+                b.bed = tone(300.0, 2.4, 2, 0.8);
+                b.sub = tone(50.0, 0.85, 1, 0.8);
+            }),
+            SR,
+        );
+        m2.command(cast(0.5, 1));
+        render(&mut m2, 0.3, Inputs::default());
+        m2.command(Cmd::Cancel);
+        m2.command(Cmd::Inhibit(true));
+        render(&mut m2, 0.2, Inputs::default());
+        assert!((m2.tele.inhibit_fade_ms - 50.0).abs() < 0.1, "with cancel: {} ms", m2.tele.inhibit_fade_ms);
         assert!(m.tele.silent);
         m.command(cast(0.5, 2));
         assert!(render(&mut m, 0.1, Inputs::default()).iter().all(|v| *v == 0.0), "cast while inhibited");

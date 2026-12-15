@@ -22,7 +22,7 @@ use crate::mixer::{Cmd, Inputs, Mixer, Telemetry};
 const IDLE_CORK: Duration = Duration::from_secs(3);
 const WARM_INTERVAL_NS: u64 = 250_000_000;
 const WANT_RATE: u32 = 48000;
-const WANT_FRAMES: u32 = 256;
+const WANT_FRAMES: u32 = 128;
 
 fn now_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -154,6 +154,10 @@ impl Engine {
             "buffer_frames": st.buffer_frames,
             "stream_starts": st.starts,
             "stream_corks": st.corks,
+            "requested_node_latency": std::env::var("PIPEWIRE_LATENCY").unwrap_or_else(|_| format!("{WANT_FRAMES}/{WANT_RATE}")),
+            "bed_wraps": t.bed_wraps,
+            "last_inhibit_fade_ms": t.inhibit_fade_ms,
+            "last_inhibit_fade_peak": t.inhibit_fade_peak,
             "callbacks": self.shared.callbacks.load(Ordering::Relaxed),
             "casts": t.casts,
             "last_onset_latency_ms": t.onset_latency_ns as f64 * 1e-6,
@@ -183,7 +187,12 @@ struct Out {
 }
 
 fn open(bank: Arc<Bank>, shared: Arc<Shared>) -> Result<(Out, u32, Option<u32>), String> {
-    // Ask PipeWire for a small node latency unless the user chose one.
+    // Ask for a 128-frame (2.67 ms) node latency unless the user chose one.
+    // The variable covers a native pipewire-alsa default device; where the
+    // ALSA default is the PulseAudio plug-in (pipewire-pulse) the same request
+    // travels as the fixed buffer size below and shows up as the stream's
+    // node.latency. Either way it is only a request: the graph never runs
+    // below the system's clock.min-quantum.
     if std::env::var_os("PIPEWIRE_LATENCY").is_none() {
         std::env::set_var("PIPEWIRE_LATENCY", format!("{WANT_FRAMES}/{WANT_RATE}"));
     }
