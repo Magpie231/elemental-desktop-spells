@@ -45,9 +45,16 @@ Implement in **Rust** (`rustc`/`cargo` installed locally) or **C++20**, structur
    - Support both bare-desktop freehand mode (`over_bare_desktop == true`, no buttons) and universal drag chord (`BTN_SIDE` / configurable `RMB` chord) over any non-fullscreen window.
    - Emit `TracePreview`, `CastOnset`, `PortalTear`, `Sustain`, `Impact`, `Decay` `SpellEventPayload` timeline events matching `SPEC.md` Section 3.
    - On `CastOnset`: call KWin D-Bus `org.elementalspells.KWinSummon1.ArmNextWindowSummon("org.kde.konsole", "arcane_rift_v1", originX, originY, 0.80, 3.0, seed)` and spawn `konsole`.
-5. **Low-Latency PipeWire 4-Stem SFX Mixer:**
-   - Load `assets/00_konsole_summon/audio/{onset,loop_bed,accent_whoosh,tail_decay}.wav` (48kHz/24-bit PCM WAV) from `manifest.json`.
-   - Mix directly into PipeWire (`<= 25 ms` onset latency) with real-time pitch and low-pass cutoff modulation on `loop_bed.wav` driven by live cursor velocity / spell energy. Cork cleanly when inhibited or idle.
+5. **Real-Time Audio Engine & 1000Hz Cursor-to-DSP Modulation (`engine/audio/`):**
+   - Implement using **Preferred Option A: FMOD Core** (Linux-native, PipeWire-compatible, RTPC curves) OR **Preferred Option B: Rust + PipeWire DSP Graph (`kira` or `fundsp`)** for zero proprietary runtime dependencies.
+   - Load `assets/00_konsole_summon/audio/audio_manifest.json` (`48000 Hz / 24-bit` PCM WAV stems: `onset_01..04.wav`, `sub_weight.wav`, `loop_bed.wav`, `accent_whoosh.wav`, `tail_decay.wav`) and read RTPC defaults directly from the manifest.
+   - **End-to-End Latency:** `<= 25 ms` from gesture recognition / cast onset to PipeWire audio onset.
+   - **Mandatory Live 1000Hz Telemetry-to-DSP Modulation (Static playback is prohibited):**
+     - **Cursor Velocity (`px/s`):** Real-time pitch shift (`-2` to `+3` semitones), low-pass filter cutoff (`400 Hz -> 18 kHz`), and crossfade gain from `loop_bed.wav` into `accent_whoosh.wav`.
+     - **Cursor Jerk / Acceleration Spike:** Triggers velocity-scaled `accent_whoosh.wav` one-shot with dynamic gain.
+     - **Cursor X-Position (`0.0–1.0` on 43" 4K `DP-1`):** Real-time stereo panning (`-0.75` to `+0.75`) + subtle Haas delay (`<= 12 ms`) on positional voices (`onset_*`, `accent_whoosh`, active rift body) while keeping `sub_weight.wav` strictly mono-centered (`phase corr >= +0.95`).
+     - **Repeated Trigger Guard:** Round-robin selection across `onset_01..04.wav` with `±5%` micro-pitch and `±8 ms` envelope jitter, triggered phase-aligned with `sub_weight.wav`.
+     - **Fullscreen 3D Inhibitor:** Immediate smooth `50 ms` voice fade-out and DSP suspension (`0%` CPU) when `inhibited == 1`, resuming cleanly on desktop return.
 
 ### 2.2 Layer 2: `spell-overlay` & Shaders (`engine/spell-overlay/`, `shaders/`)
 Implement a native **Vulkan** (or `wgpu` on Vulkan backend) Wayland `zwlr_layer_shell_v1` overlay targeting `DP-1` (`3840x2160` @ `120Hz` HDR):
@@ -96,7 +103,7 @@ Isolated KWin 6.7+ C++20 / Qt6 compositor effect (`CMakeLists.txt` + install scr
 - Captures `DP-1` video + PipeWire audio via `wf-recorder` (`4K`, highest stable frame rate up to `120fps`) into `qa/00_konsole_summon/capture.mp4`.
 - Automatically extracts PNG keyframe stills via `ffmpeg` at exact cast-relative timestamps:
   - `t = 0.0s`, `0.2s`, `0.5s`, `1.0s`, `2.0s` -> `qa/00_konsole_summon/keyframes/t_0.0s.png`, ..., `t_2.0s.png`.
-- Writes `qa/00_konsole_summon/perf_telemetry.json` recording p50/p95/p99 overlay GPU frame time (target `<= 4.0 ms`), idle GPU time (`0.0 ms`), audio onset latency (`<= 25 ms`), and fullscreen inhibitor self-test result.
+- Writes `qa/00_konsole_summon/perf_telemetry.json` recording p50/p95/p99 overlay GPU frame time (target `<= 4.0 ms`), idle GPU time (`0.0 ms`), gesture-to-audio onset latency (`<= 25 ms`), RTPC velocity/X-panning telemetry snapshots, and fullscreen inhibitor self-test result (verifying `50 ms` audio fade-out + `0%` GPU/CPU suspension).
 
 ---
 

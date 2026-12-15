@@ -64,39 +64,59 @@ Every bake script MUST accept `--tier preview|hero`, `--seed <int>`, and `--out-
     - `BC7_UNORM_BLOCK`: `*_rlt_a.ktx2`, `*_bbf_e.ktx2`, `*_albedo.ktx2`, `*_orm.ktx2`, `rift_burn_mask.ktx2`
     - `BC5_UNORM_BLOCK`: `*_normal.ktx2`, `*_mv.ktx2`
     - `BC4_UNORM_BLOCK` (or `R8_UNORM`): `*_thickness.ktx2`, `assets/common/blue_noise_256.ktx2`
-  - Writes strict `assets/00_konsole_summon/manifest.json` matching `PRODUCTION_BIBLE.md` Section 4.4 verbatim (including SHA-256 checksums for every KTX2 and WAV file).
+  - Writes strict `assets/00_konsole_summon/manifest.json` matching `PRODUCTION_BIBLE.md` Section 4.4 verbatim (including SHA-256 checksums for every KTX2 file and linking `"audio_manifest": "audio/audio_manifest.json"`).
 
-### 2.4 AAA Modular 4-Stem SFX Pipeline (`audio_pipeline/`)
-- **`audio_pipeline/build_konsole_summon_sfx.py`**
-  - Generates rich, layered, non-synthetic studio-grade SFX stems (physical modal resonances, filtered noise bursts, granular crackle transients, sub-bass tectonic sweeps, stereo spatialization—NO raw sine beeps or harsh digital clipping).
-  - Masters via `ffmpeg` / `sox` / Python `scipy` DSP to **`48 kHz / 24-bit` stereo PCM WAV (`pcm_s24le`)**, **`-14.0 LUFS` integrated (±1.0 LU)**, **`<= -1.0 dBTP` true peak**.
-  - Outputs to `assets/00_konsole_summon/audio/`:
-    1. `onset.wav` (`<= 5 ms` leading silence before transient peak)
-    2. `loop_bed.wav` (mathematically verified zero-crossing overlap-crossfaded seamless loop; zero click at wrap boundary)
-    3. `accent_whoosh.wav`
-    4. `tail_decay.wav`
+### 2.4 AAA 3-Stage Modular Audio Pipeline (`audio_pipeline/`)
+Implement **`audio_pipeline/build_konsole_summon_audio.py`** supporting `--tier preview|hero`, `--seed <int>`, and `--video-ref <path/to/rift_preview.mp4>` following the frozen Audio Standard in `PRODUCTION_BIBLE.md` Section 4.5:
 
-### 2.5 Stage 1 Automated Asset Gate (`qa/verify_assets.py`)
-- Implement `python3 qa/verify_assets.py --spell 00_konsole_summon` that exits non-zero on ANY failure:
-  1. Validates `manifest.json` schema version `1`, required fields, `premultiplied_alpha == true`, `normal_y_convention == "opengl_y_up"`, and SHA-256 integrity of every listed file.
-  2. Parses KTX2 headers to confirm exact Vulkan formats (`BC6H` / `BC7` / `BC5` / `BC4` / `R8`), dimensions, and full mipmap chains.
-  3. Verifies `gutter_px >= 4`, non-zero tile border alpha-dilation sanity, non-degenerate motion vector distribution (`mv_max_displacement_px > 0` and realistic spread), and unclipped HDR peak radiance `> 1.0` (`2.0–16.0` expected).
-  4. Validates all 4 WAV stems (`48kHz`, `24-bit`, stereo, integrated LUFS within `-14.0 ± 1.5 LU`, true peak `<= -0.9 dBTP`, `onset.wav` attack `<= 5 ms`, `loop_bed.wav` wrap discontinuity `< -60 dBFS`).
-  5. Renders **AgX-toned QA contact sheets** under `qa/00_konsole_summon/` composited over:
-     - `#000000` (black)
-     - `#555555` (neutral grey — exposes dark matte halos immediately)
-     - `#00FF88` (chroma-key green — exposes edge bleed and un-dilated alpha fringes)
-     - Motion-vector visualization sheet + 6-way lightmap channel grid + audio waveform/spectrogram sheet.
+1. **Isolated Dry Source Generation (Split by Acoustic Role — NO single mixed AI clips):**
+   - **Picture-Locked Hero Foley (rift tear, arcane crackle, Konsole impact):**
+     - `--tier=hero`: **HunyuanVideo-Foley** (`48 kHz` audio VAE + Synchformer) driven directly off the Blender rift vortex preview MP4 (and re-runnable on Fable's `replay_gesture.sh` MP4).
+     - `--tier=preview`: **MMAudio** (~157M params, fast local generation) picture-locked to the preview MP4.
+   - **Round-Robin One-Shot Transients (`onset_01.wav`, `onset_02.wav`, `onset_03.wav`, optional `onset_04.wav`; mono, `<= 5 ms` attack):**
+     - `--tier=hero`: **ElevenLabs Sound Effects v2** API (dry, crisp arcane glass-stone fracture & electric spark bursts).
+     - `--tier=preview`: **Stable Audio 3.0 `small-sfx`** (local CPU/GPU reproducible).
+   - **Elemental Sustain Bed (`loop_bed.wav`, stereo) & Dissipation Tail (`tail_decay.wav`, stereo):**
+     - `--tier=hero`: **Stable Audio 3.0 `medium`** (GPU).
+     - `--tier=preview`: **Stable Audio 3.0 `small-sfx`** (CPU/GPU).
+   - **Sub-Bass Weight (`sub_weight.wav`, `20–80 Hz`, mono, phase correlation `>= +0.95`):**
+     - **Pure deterministic synthesis ONLY** (headless **SuperCollider**, **Faust**, or Python `scipy`/`numpy` sine/triangle pitch sweep + controlled soft saturation). **AI-generated sub-bass below `80 Hz` is strictly banned.**
+2. **Headless Studio Mastering Chain (`pedalboard` + `SoX` + `FFmpeg`, optional headless REAPER):**
+   - Apply a steep **`100 Hz` high-pass filter (`24 dB/oct`)** to ALL AI-generated mid/high stems so they never collide with `sub_weight.wav` (`20–80 Hz`).
+   - Apply transient shaping and subtle studio convolution reverb IRs (`*.ir`, tracked in Git LFS) sparingly so dry stems remain responsive to Fable's real-time DSP modulation.
+   - Engineer `loop_bed.wav` with **zero-crossing equal-power crossfading (`>= 250 ms` overlap)** for mathematically click-free wraparound.
+   - Master every stem to **EBU R128 `-14.0 ± 1.0 LUFS` integrated** and **`<= -1.0 dBTP` true peak** at **`48000 Hz / 24-bit` uncompressed PCM WAV (`pcm_s24le`)** — **mono** for positional one-shots (`onset_*.wav`, `accent_whoosh.wav`) and `sub_weight.wav`, **stereo** for `loop_bed.wav` and `tail_decay.wav`.
+   - Output `assets/00_konsole_summon/audio/audio_manifest.json` conforming verbatim to `PRODUCTION_BIBLE.md` Section 4.5 (sample rate, bit depth, channels, LUFS, true peak, loop points, RTPC defaults, SHA-256).
+
+### 2.5 Stage 1 Automated Visual & Audio Gates (`qa/verify_assets.py` & `qa/verify_audio.py`)
+1. **`qa/verify_assets.py`** (`python3 qa/verify_assets.py --spell 00_konsole_summon`) — exits non-zero on ANY failure:
+   - Validates `manifest.json` schema version `1`, required fields, `premultiplied_alpha == true`, `normal_y_convention == "opengl_y_up"`, and SHA-256 integrity of every KTX2 file.
+   - Parses KTX2 headers to confirm exact Vulkan formats (`BC6H` / `BC7` / `BC5` / `BC4` / `R8`), dimensions, and full mipmap chains.
+   - Verifies `gutter_px >= 4`, non-zero tile border alpha-dilation sanity, non-degenerate motion vector distribution (`mv_max_displacement_px > 0` and realistic spread), and unclipped HDR peak radiance `> 1.0` (`2.0–16.0` expected).
+   - Renders **AgX-toned QA contact sheets** under `qa/00_konsole_summon/` composited over `#000000` (black), `#555555` (neutral grey — exposes dark matte halos), and `#00FF88` (chroma-key green — exposes edge bleed), plus motion-vector visualization and 6-way lightmap channel sheets.
+2. **`qa/verify_audio.py`** (`python3 qa/verify_audio.py --spell 00_konsole_summon`) — exits non-zero on ANY failure:
+   - Verifies `audio_manifest.json` schema version `1` and SHA-256 checksums for every stem (`onset_01..03/04.wav`, `sub_weight.wav`, `loop_bed.wav`, `accent_whoosh.wav`, `tail_decay.wav`).
+   - Enforces strictly **`48000 Hz`, `24-bit` PCM WAV** (`mono` for positional one-shots & `sub_weight.wav`; `stereo` for `loop_bed.wav` & `tail_decay.wav`) — fails if any `.mp3`/`.ogg` exists under `assets/`.
+   - Enforces **EBU R128 `-14.0 ± 1.0 LUFS` integrated** and **`<= -1.0 dBTP` true peak** (zero digital clipping).
+   - Verifies `onset_*.wav` leading silence `<= 5 ms` before transient peak.
+   - Verifies `loop_bed.wav` wraparound discontinuity check (zero sample-step clicks at loop boundary).
+   - Verifies `sub_weight.wav` stereo phase correlation **`>= +0.95`** (strictly mono-compatible below `80 Hz`) and verifies AI mid/high stems have clean `< 100 Hz` rolloff (`24 dB/oct` HPF verified).
+   - Emits waveform/spectrogram QA sheet under `qa/00_konsole_summon/`.
 
 ---
 
 ## 3. Execution Order & Handoff Protocol
 
 1. **Preview Pass First (Unblocks Fable Immediately):**
-   - Run all Blender bakes with `--tier=preview --seed=4201`, run `pack_assets.py`, run `build_konsole_summon_sfx.py`, and run `python3 qa/verify_assets.py --spell 00_konsole_summon`.
-   - Inspect your own generated contact sheets over `#000000`, `#555555`, and `#00FF88` to verify **zero dark matte halos**, **zero cross-tile bleed**, crisp 3D sigil normal relief, and convincing volumetric smoke.
-   - Commit and push your scripts, preview-tier KTX2/WAV/`manifest.json`, and Stage 1 QA sheets to `feat/00-konsole-summon` (LFS tracks `*.ktx2`, `*.wav`, `*.exr`).
+   - Run all Blender bakes with `--tier=preview --seed=4201` (also rendering a compact rift preview MP4 to feed picture-locked foley), run `pack_assets.py`, run `audio_pipeline/build_konsole_summon_audio.py --tier=preview --seed=4201 --video-ref <preview_mp4>`, and run BOTH `python3 qa/verify_assets.py --spell 00_konsole_summon` and `python3 qa/verify_audio.py --spell 00_konsole_summon`.
+   - Inspect your own generated contact sheets over `#000000`, `#555555`, and `#00FF88` (and audio spectrogram/loop checks) to verify **zero dark matte halos**, **zero cross-tile bleed**, crisp 3D sigil normal relief, convincing volumetric smoke, and clean `< 80 Hz` vs `100 Hz+` spectral separation.
+   - Commit and push your scripts, preview-tier KTX2/WAV/manifests, and Stage 1 QA sheets to `feat/00-konsole-summon` (LFS tracks `*.ktx2`, `*.wav`, `*.ir`, `*.exr`).
 2. **Hero Tier Readiness:**
-   - Ensure `--tier=hero --seed=4201` runs cleanly (dry-run / single-frame smoke check locally, and full hero render overnight or on cloud GPU worker once preview integration succeeds).
+   - Ensure `--tier=hero --seed=4201` works cleanly for both Blender bakes and `build_konsole_summon_audio.py` (`HunyuanVideo-Foley` + `ElevenLabs v2` + `Stable Audio 3.0 medium` + deterministic `sub_weight.wav` + `pedalboard`/REAPER master).
 3. **Stage 2 Video + Audio QA Audit (After Fable Captures `capture.mp4`):**
-   - Once Fable runs `tools/replay_gesture.sh --spell 00_konsole_summon --seed 4201` and pushes `qa/00_konsole_summon/capture.mp4` + keyframes (`t = 0.0s, 0.2s, 0.5s, 1.0s, 2.0s`), inspect the actual rendered video, stills, and audio track and author `spells/00_konsole_summon/QA_REPORT.md` with concrete visual/physical look-dev critiques and a clear **PASS / FAIL** gate verdict.
+   - Once Fable runs `tools/replay_gesture.sh --spell 00_konsole_summon --seed 4201` and pushes `qa/00_konsole_summon/capture.mp4` + keyframes (`t = 0.0s, 0.2s, 0.5s, 1.0s, 2.0s`), inspect the actual rendered video, stills, and audio track and author `spells/00_konsole_summon/QA_REPORT.md` explicitly auditing:
+     - Visual look-dev (halos, optical-flow 120Hz smoothness, 3D sigil bevels, KWin rift-burn unfurl).
+     - Audio-visual onset alignment (`<= 25 ms` perceived sync on rift tear and Konsole materialization).
+     - Smoothness of velocity-to-filter sweeps and stereo panning across the 43" `DP-1` display.
+     - Low-end clarity (zero mud between synthesized `sub_weight` and elemental mids) and absence of loop seams.
+     - Clear **PASS / FAIL** gate verdict.
