@@ -1,0 +1,29 @@
+# Build outputs
+target/
+build/
+cmake-build-*/
+*.o
+*.so
+*.a
+*.spv.tmp
+
+# Python / Blender caches
+__pycache__/
+*.py[cod]
+.venv/
+*.blend1
+*.blend2
+blender_pipeline/cache/
+blender_pipeline/tmp/
+
+# Intermediate uncompacted EXR/VDB work dirs (tracked masters go under assets/ or qa/)
+work/
+tmp/
+.cache/
+
+# OS / Editor
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/
