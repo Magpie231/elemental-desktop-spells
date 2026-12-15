@@ -13,7 +13,30 @@ class WindLayers:
         axis = abs((np.arange(size, dtype="f") + 0.5) * 2 / size - 1)
         r = np.add.outer(axis**3, axis**3) ** (1 / 3)
         self.edge = smooth((1 - 8 / size - r) / 0.19)
+        if self.slash:
+            y, x = np.indices((size, size), dtype="f")
+            x, y = (x + 0.5) * 2 / size - 1, (y + 0.5) * 2 / size - 1
+            self.radius = np.hypot(x, y)
+            self.angle = np.arctan2(y, x)
+            self.guard = smooth((1 - 8 / size - np.maximum(abs(x), abs(y))) / 0.11)
         self.sigma = size / 215
+
+    def falloff(self, frame):
+        if not self.slash or frame <= 30:
+            return self.edge
+        # Fade across the radius of the wake. Unequal lobes rotate as
+        # the gas rolls off the trailing edge and disperses.
+        phase = (frame - 28) / 30
+        theta = self.angle + 0.35 * self.radius**2
+        reach = (
+            1.045
+            + 0.071 * np.sin(3 * theta + phase * 1.5)
+            + 0.038 * np.cos(5 * theta - phase * 1.8)
+            + 0.022 * np.sin(9 * theta + phase * 3.1)
+        )
+        wake = self.guard * smooth((reach - self.radius) / 0.265)
+        mix = float(smooth((frame - 30) / 11))
+        return self.edge * (1 - mix) + wake * mix
 
     def roll(self, frame, alpha, light, emission):
         """Advect the projected passes through alternating wake vortices."""
@@ -80,5 +103,5 @@ class WindLayers:
         )
         if self.slash:
             scatter = 0.62 * scatter + blur(emission, 0.46)
-        envelope = self.edge * (1 - smooth((frame - 32) / 32))
+        envelope = self.falloff(frame) * (1 - smooth((frame - 32) / 32))
         return a * envelope, light * envelope[..., None], scatter * envelope[..., None]

@@ -74,10 +74,10 @@
         "mv": "wind_slash_mv.ktx2"
       },
       "sha256": {
-        "wind_slash_rlt_a.ktx2": "06a080e6ab6057ada4a6b5b33e4085c96c7dbe80771aac19525911c6dc97efe3",
-        "wind_slash_bbf_e.ktx2": "d7e7d698a44769ab3dbd526cd0bb479c7f918b9fbc757c5e15fda0c9412c4e69",
-        "wind_slash_emissive_hdr.ktx2": "0627f890cc52e7e9a4398d9a73d9186bae45d19216b42d770487e47e18700251",
-        "wind_slash_mv.ktx2": "9783dcf7a02e458c275398585f68d717049f8552789e533a6e46a20619c01948"
+        "wind_slash_rlt_a.ktx2": "58fdd958be817925809d181211dac48307ee18369a36bd81a4c261385713d0dd",
+        "wind_slash_bbf_e.ktx2": "a3eebafee7627705b65d43c29672f1a083820c5e55c548a0bc6f493bb5a992cb",
+        "wind_slash_emissive_hdr.ktx2": "c3a3be5fae14c42f07fda2050e30777c2c9e2f1b4dbea16fd527102e4a9081c8",
+        "wind_slash_mv.ktx2": "bdc539f155f91416be407fe0dfe3f6ee8f7aed3c4a29178d09e87616eb775ec6"
       },
       "hdr_peak_radiance": 7.25,
       "mv_max_displacement_px": 26.05571746826172
