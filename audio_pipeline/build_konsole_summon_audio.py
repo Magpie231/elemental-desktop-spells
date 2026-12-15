@@ -10,6 +10,7 @@ import tempfile
 import numpy as np
 from pedalboard import Compressor, Pedalboard
 from scipy import signal
+from scipy.ndimage import uniform_filter1d
 import soundfile as sf
 from meter import RATE, measure, attack
 
@@ -63,7 +64,26 @@ def loop(a):
     return x
 
 
-def shape(role, source, foley):
+def pressure_layer(source, n):
+    """Level two bands of the dry wind before the stereo reflections and loop splice."""
+    if len(source) < n + RATE // 4:
+        raise ValueError("Need at least 2.90 seconds of stationary wind")
+    start = (len(source) - n) // 2
+    body = np.zeros(n)
+    for low, high, weight in [(155, 350, 0.66), (350, 680, 0.41)]:
+        sos = signal.butter(5, [low, high], "bandpass", fs=RATE, output="sos")
+        band = signal.sosfiltfilt(sos, source)
+        # Smooth the power twice for a triangular 120 ms detector. Limit make-up
+        # gain in very quiet regions so a bad source fails the continuity gate.
+        power = uniform_filter1d(band**2, RATE * 60 // 1000)
+        power = uniform_filter1d(power, RATE * 60 // 1000)
+        rms = np.sqrt(np.maximum(power, 1e-14))
+        leveled = band / np.maximum(rms, 0.18 * np.median(rms))
+        body += weight * leveled[start : start + n]
+    return body
+
+
+def shape(role, source, foley, body=None):
     onset = role in ONSET
     bed = role == "loop_bed"
     wide = bed or role == "tail_decay"
@@ -80,8 +100,13 @@ def shape(role, source, foley):
         raise ValueError("Insufficient pre-roll for " + role)
     x /= np.std(x) + 1e-9
     # Align the tear with the accent cue at 180 ms and the late release with decay.
-    if not onset:
-        offset = {"loop_bed": 0, "accent_whoosh": 8640, "tail_decay": 40800}[role]
+    if bed:
+        # The picture-locked tear only lasts two seconds. Keep it off the
+        # sustain bus so its attack and decay cannot pulse on every wrap.
+        air = signal.sosfilt(signal.butter(4, 700, "highpass", fs=RATE, output="sos"), x)
+        x = air + pressure_layer(body if body is not None else source, n)
+    elif not onset:
+        offset = {"accent_whoosh": 8640, "tail_decay": 40800}[role]
         section = foley[offset : offset + n]
         x[: len(section)] += 0.28 * section / (np.std(section) + 1e-9)
     if onset:
@@ -133,10 +158,15 @@ def master(role, a):
 
 def build(folder, dest, tier, seed):
     foley = dry(folder / "foley.wav")
+    body = dry(folder / "body.wav") if (folder / "body.wav").is_file() else None
     stems = {"onset": []}
     dest.mkdir(parents=True, exist_ok=True)
     for role in ONSET + ["sub_weight", "loop_bed", "accent_whoosh", "tail_decay"]:
-        a = sub() if role == "sub_weight" else shape(role, dry(folder / (role + ".wav")), foley)
+        a = (
+            sub()
+            if role == "sub_weight"
+            else shape(role, dry(folder / (role + ".wav")), foley, body)
+        )
         x = master(role, a)
         path = dest / (role + ".wav")
         sf.write(path, x, RATE, subtype="PCM_24")
@@ -190,7 +220,14 @@ def main():
         action="store_true",
         help="Use licensed Stable Audio small-sfx for non-foley sources",
     )
+    p.add_argument(
+        "--local-mmaudio",
+        action="store_true",
+        help="Use the approved local MMAudio hero fallback without invoking paid services",
+    )
     args = p.parse_args()
+    if args.stable_preview and (args.local_mmaudio or args.tier != "preview"):
+        p.error("--stable-preview requires preview without --local-mmaudio")
     video = (
         args.video_ref or Path("blender_pipeline/cache") / args.tier / "rift_preview.mp4"
     ).resolve()
@@ -199,7 +236,7 @@ def main():
         if not args.source_dir:
             if not video.is_file():
                 p.error("Missing picture reference " + str(video))
-            if args.tier == "preview":
+            if args.tier == "preview" or args.local_mmaudio:
                 subprocess.run(
                     [
                         os.environ["MMAUDIO_PYTHON"],
@@ -215,7 +252,7 @@ def main():
                     cwd=os.environ["MMAUDIO_DIR"],
                     check=True,
                 )
-            if args.tier == "hero" or args.stable_preview:
+            if (args.tier == "hero" and not args.local_mmaudio) or args.stable_preview:
                 from studio_sources import generate
 
                 generate(folder, video, args.tier, args.seed)

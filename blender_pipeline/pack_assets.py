@@ -10,10 +10,10 @@ import OpenEXR
 from scipy.ndimage import distance_transform_edt
 from textures import write
 from preview import movie
+from rift_layers import RiftLayers, plate
 
 SPELL = "00_konsole_summon"
 GUTTER = 4
-DIRECTIONS = ("Right", "Left", "Top", "Bottom", "Back", "Front")
 
 
 def read(folder, name, i=1):
@@ -68,31 +68,22 @@ def flipbook(folder, out, name, grid, tile):
 
     def put(key, i, img):
         y, x = np.multiply(divmod(i, grid), tile)
-        atlas[key][y : y + tile, x : x + tile] = np.pad(img, ((4, 4), (4, 4), (0, 0)), mode="edge")
+        atlas[key][y : y + tile, x : x + tile] = np.pad(
+            img, ((4, 4), (4, 4), (0, 0)), mode="edge"
+        )
 
+    layers = RiftLayers(size) if name == "rift_vortex" else None
     prev = None
     for i in range(n):
         p = read(folder, name, i + 1)
-        alpha = p["Combined"][..., 3].clip(0, 1)
-        if alpha.shape != (size, size):
+        a, light, hdr = layers.compose(p, i + 1) if layers else plate(p)
+        if a.shape != (size, size):
             raise ValueError(f"{name} frame {i} wrong dimensions")
-        fade = 1.0
-        if name == "rift_vortex":
-            # Soft extinction before the gas domain boundary, then decay to idle.
-            edge = np.minimum(np.arange(size), np.arange(size)[::-1])
-            fade = (
-                np.sin(np.minimum.outer(edge, edge).clip(0, size * 0.12) * np.pi / (0.24 * size))
-                ** 2
-            )
-            fade *= min(1, (63 - i) / 24) ** 2
-        a = (alpha * fade).astype("f")
-        light = np.stack([p["Combined_" + d][..., :3].mean(axis=2) for d in DIRECTIONS], axis=2)
-        light = dilate(light, alpha)
-        light = np.minimum(light, alpha[..., None])
+        light = np.minimum(dilate(light, a), a[..., None])
         for c in range(6):
             light[..., c] = cv2.GaussianBlur(light[..., c], (3, 3), 0.65)
-        light = np.minimum(light * np.asarray(fade)[..., None], a[..., None])
-        hdr = dilate(p["Emission"], alpha) * np.asarray(fade)[..., None]
+        light = np.minimum(light, a[..., None])
+        hdr = dilate(hdr, a)
         put("rlt_a", i, np.dstack((light[..., :3], a)))
         put("bbf_e", i, np.dstack((light[..., 3:], hdr.max(axis=2))))
         put("emissive_hdr", i, hdr)
@@ -151,9 +142,12 @@ def pbr(folder, out, size):
     emit("thickness", 4, (depth * alpha)[..., None])
     distance, noise, u = read(folder, "rift_burn_mask")["Emission"].transpose(2, 0, 1)
     cracks = np.exp(-distance * 32)
-    edges = abs(cv2.Laplacian(cracks, cv2.CV_32F))
-    mask = np.dstack((cracks, (noise - 0.25) * 2, edges, abs(2 * u - 1)))
-    burn = dict(resolution_px=[size, size], albedo_color_space="linear_rec709", files={}, sha256={})
+    # Use a wrapped stencil so the crack highlights tile with the 4D field.
+    edges = abs(cv2.Laplacian(np.pad(cracks, 1, mode="wrap"), cv2.CV_32F))[1:-1, 1:-1]
+    mask = np.dstack((cracks, 0.5 + (noise - 0.5) * 3.2, edges, abs(2 * u - 1)))
+    burn = dict(
+        resolution_px=[size, size], albedo_color_space="linear_rec709", files={}, sha256={}
+    )
     save(out, "", burn, "rift_burn_mask", 7, mask)
     return dict(sigil_eight=info, rift_burn_mask=burn)
 

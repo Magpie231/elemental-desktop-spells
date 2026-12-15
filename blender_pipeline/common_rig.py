@@ -12,8 +12,9 @@ DIRECTIONS = dict(
     Left=(-1, 0, 0),
     Top=(0, 0, 1),
     Bottom=(0, 0, -1),
-    Back=(0, -1, 0),
-    Front=(0, 1, 0),
+    # SUN emits along local -Z. These are source positions relative to the subject.
+    Back=(0, 1, 0),
+    Front=(0, -1, 0),
 )
 
 

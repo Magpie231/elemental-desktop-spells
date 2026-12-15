@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "spell_id": "00_konsole_summon",
-  "tier": "preview",
+  "tier": "hero",
   "seed": 4201,
   "color_space": "linear_rec709",
   "normal_y_convention": "opengl_y_up",
@@ -12,7 +12,7 @@
         "rows": 4,
         "cols": 4
       },
-      "tile_px": 128,
+      "tile_px": 256,
       "gutter_px": 4,
       "frame_count": 16,
       "native_fps": 30.0,
@@ -24,20 +24,20 @@
         "mv": "spark_embers_mv.ktx2"
       },
       "sha256": {
-        "spark_embers_rlt_a.ktx2": "6eddf1f69561ab3af346d606b35c0217e7e2ea54897c7d32e260492790ebb5cd",
-        "spark_embers_bbf_e.ktx2": "a2919bb5021eace62ada15da5e1fd7f3df9e956274eb1f47bd989a96a3d4aa81",
-        "spark_embers_emissive_hdr.ktx2": "e9177ea67ca753126074e71ebba6921cc8b4bd5cfa4d559ccdc4e02ed8b4506b",
-        "spark_embers_mv.ktx2": "63e041bda05c37e49dcd9815205143c6acaa7614e189e9b18c56acc23e613c8b"
+        "spark_embers_rlt_a.ktx2": "50e20bfd912b6a358d508cb501b810c8e6fc4085daabafb0ed5e6b718d158e86",
+        "spark_embers_bbf_e.ktx2": "81ffb284ce74ddae1098a6a2eeb3bb4067d404e4e29b983cd4366c552a117aa8",
+        "spark_embers_emissive_hdr.ktx2": "e459495a93b3d26332323163b5b52c6b92d3bd0b00d2754c3864ca34ed653846",
+        "spark_embers_mv.ktx2": "2635c27b9d5c1db8807ebcda8870d207e9a54f9985278f8f6f3841711d5cca21"
       },
       "hdr_peak_radiance": 8.5,
-      "mv_max_displacement_px": 8.118014335632324
+      "mv_max_displacement_px": 13.145037651062012
     },
     "rift_vortex": {
       "atlas_grid": {
         "rows": 8,
         "cols": 8
       },
-      "tile_px": 256,
+      "tile_px": 512,
       "gutter_px": 4,
       "frame_count": 64,
       "native_fps": 30.0,
@@ -49,13 +49,13 @@
         "mv": "rift_vortex_mv.ktx2"
       },
       "sha256": {
-        "rift_vortex_rlt_a.ktx2": "3a2a356d3871a647509dd2cc2a962b6e3d67060cef43c54b1d1377c822f1ac86",
-        "rift_vortex_bbf_e.ktx2": "1238690e502188f02d80a64228f6d44a24f53ac716692a35483ca019ad989a58",
-        "rift_vortex_emissive_hdr.ktx2": "67fa092246eb95425a35c346d346cf6c1a5c432f1d36700fa108eb7f8e694f85",
-        "rift_vortex_mv.ktx2": "07e3bbae9765414e3d6f6c60312094f6e89932d7c99a767fa6e153ab987dcb9b"
+        "rift_vortex_rlt_a.ktx2": "99c68c1ed0252b3ad3d07e58f3c5c01ba3a89069976af3064f73ac9641e61a45",
+        "rift_vortex_bbf_e.ktx2": "d2371fb3efb3a60b28c85b2ade54bd4dee4683bf94d869ef55945aa6c02dd876",
+        "rift_vortex_emissive_hdr.ktx2": "c5fbdd961466c66b9ca83c1c429d5835f2da14e41bd825afd479899c1396f20c",
+        "rift_vortex_mv.ktx2": "a96c9cffcef2f0b94bc56469e0a1896a3712f56b925b63e19b19c81a98d9b7b7"
       },
       "hdr_peak_radiance": 11.5,
-      "mv_max_displacement_px": 19.1795711517334
+      "mv_max_displacement_px": 35.044700622558594
     }
   },
   "audio_manifest": "audio/audio_manifest.json",
@@ -65,10 +65,10 @@
   "pbr_sets": {
     "sigil_eight": {
       "resolution_px": [
-        1024,
-        1024
+        2048,
+        2048
       ],
-      "hdr_peak_radiance": 11.0,
+      "hdr_peak_radiance": 11.5,
       "albedo_color_space": "linear_rec709",
       "files": {
         "albedo": "sigil_eight_albedo.ktx2",
@@ -78,24 +78,24 @@
         "thickness": "sigil_eight_thickness.ktx2"
       },
       "sha256": {
-        "sigil_eight_albedo.ktx2": "97fa7aaba94367cbd1eb06f15697290f26175a7beb4ab13bcf80db692041684a",
-        "sigil_eight_normal.ktx2": "eed0e568150e21f090eaf0cc156a7f2276efc16a231ab177b64f3fc3e978f30f",
-        "sigil_eight_orm.ktx2": "892e169f652c6ee40dbd4d7b195d8bea423b5b5efc8c6497b06d8de768a66a3c",
-        "sigil_eight_emissive_hdr.ktx2": "408b5d3518e12523c99e04be6144523fdead21e1aceb3c386606c856aa85af37",
-        "sigil_eight_thickness.ktx2": "74e20624bf0cd6100afd093677724d6d8188680f6d127d7efcde61f2f19737d1"
+        "sigil_eight_albedo.ktx2": "82fdf7c72a5eae73987bfb655cd5daa9d09a21236cfa0c534061eadc74cb7bf2",
+        "sigil_eight_normal.ktx2": "ae8df1beee437e646f68a412cf1a86365900efec2e01a23d7a154c65f8d7cea2",
+        "sigil_eight_orm.ktx2": "9fc349d77045fee3b8a2468faa30a34f1b3ef769db626c4aab0a152e233f3792",
+        "sigil_eight_emissive_hdr.ktx2": "e40612a0615f385f054a2e42cd9c28e63d09fca9a86ac5aa3a759b265371f31c",
+        "sigil_eight_thickness.ktx2": "706c238bd4c1f64ae6fa791293b25f88baf99465bd842cb7591249c3c92bacb7"
       }
     },
     "rift_burn_mask": {
       "resolution_px": [
-        1024,
-        1024
+        2048,
+        2048
       ],
       "albedo_color_space": "linear_rec709",
       "files": {
         "rift_burn_mask": "rift_burn_mask.ktx2"
       },
       "sha256": {
-        "rift_burn_mask.ktx2": "aa3c7eb0f4b1d0546300d2c6dbcfb5eccf0e202d55d3510d7329b52658ff9959"
+        "rift_burn_mask.ktx2": "50f851a639c8013029f681d0910a3f41e710e593104cc5c86f2ccd21ab9ed981"
       }
     }
   }

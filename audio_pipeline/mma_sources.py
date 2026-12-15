@@ -18,6 +18,7 @@ PROMPTS = {
     "tail_decay": "Gentle shimmering glass chimes echo and fade in a cavern, magical sparkling",
     "accent_whoosh": "A sudden fast airy whoosh of wind slicing through air, sharp electric hiss",
     "foley": "An electric arc tears open with crackling sparks then a deep swirling airy rush fades away",
+    "body": "Steady deep resonant wind howling through a pressurized metal tunnel, continuous low electrical hum, constant intensity",
 }
 
 
@@ -42,6 +43,8 @@ def run(args):
     flow = FlowMatching(min_sigma=0, inference_mode="euler", num_steps=25)
     args.out.mkdir(parents=True, exist_ok=True)
     for index, (role, prompt) in enumerate(PROMPTS.items()):
+        if args.body_only and role != "body":
+            continue
         if args.foley_only and role != "foley":
             continue
         dst = args.out / (role + ".wav")
@@ -77,5 +80,7 @@ if __name__ == "__main__":
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--video", type=Path, required=True)
     p.add_argument("--seed", type=int, required=True)
-    p.add_argument("--foley-only", action="store_true")
+    roles = p.add_mutually_exclusive_group()
+    roles.add_argument("--foley-only", action="store_true")
+    roles.add_argument("--body-only", action="store_true")
     run(p.parse_args())

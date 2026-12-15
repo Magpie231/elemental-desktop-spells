@@ -16,6 +16,41 @@ from meter import measure, RATE, attack
 from build_konsole_summon_audio import RTPC
 
 
+def loop_levels(x):
+    """100 ms RMS windows every 25 ms, including windows straddling the splice.
+
+    Filter the entire periodic signal so the first window has no startup transient.
+    The mono sum also catches destructive interference between stereo channels.
+    """
+    check(len(x) == round(2.4 * RATE), "Expected 2.4 s sustain")
+    mono = x.mean(axis=1)
+    spectrum = np.fft.rfft(mono)
+    hz = np.fft.rfftfreq(len(mono), 1 / RATE)
+    # Include the slow-cursor case with a fourth-order 400 Hz low pass.
+    _, lpf = signal.sosfreqz(signal.butter(4, 400, fs=RATE, output="sos"), worN=hz, fs=RATE)
+    levels = {}
+    for name, response in [
+        ("100–700 Hz", (hz >= 100) & (hz < 700)),
+        ("100–350 Hz", (hz >= 100) & (hz < 350)),
+        ("350–700 Hz", (hz >= 350) & (hz < 700)),
+        ("400 Hz LPF", lpf),
+    ]:
+        y = np.fft.irfft(spectrum * response, n=len(mono))
+        windows = np.lib.stride_tricks.sliding_window_view(
+            np.pad(y, (0, RATE // 10 - 1), mode="wrap"), RATE // 10
+        )[:: RATE // 40]
+        levels[name] = 10 * np.log10(np.mean(windows**2, axis=1) + 1e-15)
+    return levels
+
+
+def check_body(x):
+    for band, db in loop_levels(x).items():
+        check(db.min() > -38 and np.ptp(db) < 7, f"Loop dropout in {band}")
+        print(
+            f"{band} window RMS {db.min():.2f} to {db.max():.2f} dBFS, spread {np.ptp(db):.2f} dB"
+        )
+
+
 def verify(path, entry):
     verified(path, entry["sha256"])
     role = path.stem
@@ -69,6 +104,7 @@ def verify(path, entry):
             and abs(x[0]).max() < 1e-4,
             "Loop seam",
         )
+        check_body(x)
     print(f"{role:15} {loud:5.1f} LUFS  {peak:5.1f} dBTP  below 100 Hz {low:.4%}")
     return x
 
@@ -108,6 +144,24 @@ def main():
     for (role, entry), (wave, spec) in zip(entries.items(), axes):
         check(entry["file"] == role + ".wav", role + " filename")
         x = verify(folder / entry["file"], entry)
+        if role == "loop_bed":
+            sustain, ax = plt.subplots(figsize=(10, 3.6), layout="constrained")
+            for band, levels in loop_levels(x).items():
+                t = np.arange(len(levels) + 1) * 0.025
+                # Plot the window centered on zero and repeat it at the wrap.
+                wrapped = np.roll(levels, 2)
+                ax.plot(t, np.r_[wrapped, wrapped[0]], label=band, lw=1.6)
+            ax.set(
+                xlim=(0, 2.4),
+                ylim=(-40, -16),
+                ylabel="RMS level (dBFS)",
+                xlabel="Loop time (s)",
+                title="Arcane Rift    /    Sustain through the splice    •    100 ms windows",
+            )
+            ax.grid(alpha=0.15)
+            ax.legend(ncol=4, loc="lower center", fontsize=9)
+            sustain.savefig(out / "loop_continuity.png", dpi=130)
+            plt.close(sustain)
         t = np.arange(len(x)) / RATE
         wave.plot(t, x, linewidth=0.45, alpha=0.78)
         wave.set_title(

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "spell_id": "00_konsole_summon",
-  "tier": "preview",
+  "tier": "hero",
   "seed": 4201,
   "sample_rate_hz": 48000,
   "bit_depth": 24,
@@ -81,8 +81,8 @@
       "channels": 2,
       "duration_sec": 2.4,
       "integrated_lufs": -14.0,
-      "true_peak_dbtp": -4.9,
-      "sha256": "d98c7f065934cc564e978bd1ae36f91fc5def3139d34513a40f4df7864479a10",
+      "true_peak_dbtp": -5.3,
+      "sha256": "230c2885e8667448c47e1dc115fa8ad8c091d22773e3415140766809472a2c0c",
       "seamless_loop": true,
       "loop_start_sample": 0,
       "loop_end_sample": 115200,
@@ -93,16 +93,16 @@
       "channels": 1,
       "duration_sec": 0.35,
       "integrated_lufs": -14.0,
-      "true_peak_dbtp": -1.4,
-      "sha256": "fab40497f75ea6848e2119eee733986495a83b46fa74851dedeaa241893c6d92"
+      "true_peak_dbtp": -1.8,
+      "sha256": "ccd038dbc6cf91075ee009b4002758e95f67d90ddca7c7ed27520a3ca8f42869"
     },
     "tail_decay": {
       "file": "tail_decay.wav",
       "channels": 2,
       "duration_sec": 1.15,
       "integrated_lufs": -14.0,
-      "true_peak_dbtp": -4.2,
-      "sha256": "997028997d4d9f6e9eec769b1b70ee62ca28cc0a4e13b90137bdc48ca98db7da"
+      "true_peak_dbtp": -5.3,
+      "sha256": "56e3ce9972432ccb5f75bf0fd8f7705d5d18685ff9d8533b5319fe72c1089915"
     }
   }
 }

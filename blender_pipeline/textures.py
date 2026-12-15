@@ -2,6 +2,7 @@
 
 import hashlib
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import tempfile
 import cv2
@@ -42,7 +43,7 @@ def hdr_blocks(pixels, limit):
     raise ValueError("BC6H endpoint overshoot")
 
 
-def encode(image, bc, limit):
+def encode_strip(image, bc, limit):
     h, w = image.shape[:2]
     image = np.pad(image, ((0, -h % 4), (0, -w % 4), (0, 0)), mode="edge")
     if bc == 6:
@@ -57,6 +58,16 @@ def encode(image, bc, limit):
     if bc == 7:
         return ispc.compress_blocks_bc7(surface, ispc.BC7EncSettings.from_profile("alpha_basic"))
     return (ispc.compress_blocks_bc5 if bc == 5 else ispc.compress_blocks_bc4)(surface)
+
+
+def encode(image, bc, limit):
+    # ISPC releases the GIL. Split only at whole block rows and concatenate
+    # in raster order. Bounded strips keep BC6H scratch buffers small at 4K.
+    if len(image) < 512:
+        return encode_strip(image, bc, limit)
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        strips = (image[y : y + 128] for y in range(0, len(image), 128))
+        return b"".join(workers.map(lambda strip: encode_strip(strip, bc, limit), strips))
 
 
 def write(path, data, bc=None):

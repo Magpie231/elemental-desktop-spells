@@ -11,6 +11,7 @@ import numpy as np
 import soundfile as sf
 
 BEDS = {
+    "body": "Continuous low resonant pressurized wind, steady arcane hum, constant intensity",
     "loop_bed": "Continuous stereo arcane storm, resonant airy wind through a cavern of crystal, steady hum",
     "tail_decay": "Wide glassy chimes, isolated electric sparks trailing into a soft airy decay",
     "accent_whoosh": "Fast close dry whipping whoosh and tearing electrical crackle",

@@ -113,6 +113,20 @@ def composite(out, name, proc, rgb, alpha, cols):
         sheet(out, name + "_" + bg, srgb, cols, 768 if cols == 1 else 160)
 
 
+def illumination(name, light, alpha):
+    # The camera sees the direct source in B, while G shines through the medium.
+    if name == "rift_vortex":
+        mid = alpha.shape[1] // 2
+        region = light[[16, 23], mid - 25 : mid + 25, mid - 25 : mid + 25, 4:6]
+        means = region.mean(axis=(1, 2), dtype=np.float64)
+    else:
+        means = light[alpha > 0.85, 4:6].mean(axis=0, keepdims=True, dtype=np.float64)
+    check(
+        np.all(means[:, 1] > means[:, 0] + 0.01), name + " front/back lighting reversed or hollow"
+    )
+    print(name, "back/front", means.round(4).tolist())
+
+
 def flipbook(folder, out, proc, name, info, n, factor):
     tile = n * 32 * factor
     check(
@@ -139,6 +153,18 @@ def flipbook(folder, out, proc, name, info, n, factor):
     alpha = a[..., 3]
     light = np.concatenate((a[..., :3], b[..., :3]), axis=3)
     check(alpha.max() > 0.5 and (light.max(axis=(0, 1, 2)) > 0.01).all(), "Empty lights")
+    if factor == 2:
+        illumination(name, light, alpha)
+        if name == "rift_vortex":
+            coverage = (alpha > 0.05).mean(axis=(1, 2))
+            print(f"Peak inner coverage {coverage.max():.2%} at tile {coverage.argmax()}")
+            check(0.70 <= coverage.max() <= 0.85, "Rift framing")
+            check(10 <= hdr.max() <= 14, "Rift peak radiance")
+            check(
+                max(alpha[:, [0, -1]].max(), alpha[:, :, [0, -1]].max()) < 0.01,
+                "Clipped rift",
+            )
+            check(coverage[45] > 0.1 and alpha[-1].max() < 0.01, "Rift sustain or fade")
     check(np.mean(light > alpha[..., None] + 0.05) < 0.001, "Unassociated lighting")
     check(
         np.percentile(abs(b[..., 3] - hdr.max(axis=3) / info["hdr_peak_radiance"]), 99.9) < 0.15,
@@ -210,6 +236,18 @@ def main():
         normal.std() > 0.1 and maps["thickness"].max() > 0.5 and orm[..., 3].max() > 0.9,
         "Empty PBR maps",
     )
+    if factor == 2:
+        steel = (albedo[..., 3] > 0.98) & (albedo[..., 0] < 0.07)
+        check(steel.mean() > 0.02, "Missing obsidian spine")
+        rough = np.percentile(orm[..., 1][steel], [5, 95])
+        check(rough[1] - rough[0] > 0.12, "Uniform spine roughness")
+        g = mask[..., 1]
+        dx = np.mean(abs(g[:, 32:] - g[:, :-32]))
+        dy = np.mean(abs(g[32:] - g[:-32]))
+        check(dx > 1.35 * dy and dy > 0.01, "Burn field lost vertical grain")
+        print(
+            "Spine roughness p5/p95", rough.round(3), "tear X/Y contrast", round(float(dx / dy), 3)
+        )
     rgb = (
         albedo[..., :3] * (0.65 + 0.5 * z - 0.32 * normal[..., 0] + 0.4 * normal[..., 1])[..., None]
         + maps["emissive_hdr"]
@@ -235,6 +273,30 @@ def main():
             "Erosion",
             "Thickness",
             "Fracture / noise / edge",
+        ],
+    )
+    # Reference the same channel weights used in the KWin burn shader.
+    field = 0.78 * mask[..., 3] + 0.18 * mask[..., 1] - 0.10 * mask[..., 0]
+    sheet(
+        out,
+        "rift_burn",
+        [
+            mask[..., 0],
+            mask[..., 1],
+            mask[..., 2],
+            mask[..., 3],
+            np.clip((0.28 - field) / 0.012, 0, 1),
+            np.clip((0.6 - field) / 0.012, 0, 1),
+        ],
+        3,
+        384,
+        [
+            "Crack veins",
+            "Vertical turbulence",
+            "Edge curvature",
+            "Seam distance",
+            "Reveal at 0.28",
+            "Reveal at 0.60",
         ],
     )
     files = {
