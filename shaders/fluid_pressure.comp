@@ -1,0 +1,27 @@
+#version 460
+// One Jacobi iteration of the pressure Poisson equation. Run N times per
+// step, warm-started from the previous frame's pressure.
+#include "fluid_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D pSrc;
+layout(binding = 1) uniform sampler2D div;
+layout(binding = 2) uniform sampler2D mask;
+layout(binding = 3, r16f) uniform writeonly image2D pDst;
+
+float pAt(ivec2 c, ivec2 size, float centre) {
+    // Solid neighbour: zero normal gradient. Open edge: ambient pressure.
+    if (solidAt(mask, c, size)) return centre;
+    if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, size))) return 0.0;
+    return texelFetch(pSrc, c, 0).r;
+}
+
+void main() {
+    ivec2 size = imageSize(pDst);
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(c, size))) return;
+    float pc0 = texelFetch(pSrc, c, 0).r;
+    float sum = pAt(c - ivec2(1, 0), size, pc0) + pAt(c + ivec2(1, 0), size, pc0)
+              + pAt(c - ivec2(0, 1), size, pc0) + pAt(c + ivec2(0, 1), size, pc0);
+    imageStore(pDst, c, vec4((sum - texelFetch(div, c, 0).r) * 0.25));
+}

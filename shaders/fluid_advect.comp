@@ -1,0 +1,63 @@
+#version 460
+// Semi-Lagrangian advection of velocity and dye, dissipation, buoyancy and
+// the frame's impulses (swirl, radial push, density and heat injection).
+#include "fluid_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D velSrc;
+layout(binding = 1) uniform sampler2D dyeSrc;
+layout(binding = 2) uniform sampler2D mask;
+layout(binding = 3, rg16f) uniform writeonly image2D velDst;
+layout(binding = 4, rg16f) uniform writeonly image2D dyeDst;
+
+struct Impulse {
+    vec4 posRadius;    // xy centre (hero px), z radius (px), w swirl (px/s^2 tangential)
+    vec4 forceDensity; // xy force (px/s^2), z density per second, w heat per second
+    vec4 extra;        // x radial push (px/s^2 outward)
+};
+layout(binding = 5, std140) uniform Impulses {
+    Impulse imp[8];
+};
+
+layout(push_constant) uniform Push {
+    vec2 heroPx;      // hero output size in px
+    float dt;
+    float velKeep;    // exp(-rate * dt), precomputed on the CPU
+    float dyeKeep;
+    float heatKeep;
+    float buoyancy;   // px/s^2 per unit heat, upwards
+    int impulses;
+} pc;
+
+void main() {
+    ivec2 size = imageSize(velDst);
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(c, size))) return;
+    if (solidAt(mask, c, size)) {
+        imageStore(velDst, c, vec4(0.0));
+        imageStore(dyeDst, c, vec4(0.0));
+        return;
+    }
+    vec2 uv = (vec2(c) + 0.5) / vec2(size);
+    vec2 v = texelFetch(velSrc, c, 0).xy;
+    vec2 back = uv - v * pc.dt / pc.heroPx;
+    vec2 vel = texture(velSrc, back).xy * pc.velKeep;
+    vec2 dye = texture(dyeSrc, back).xy * vec2(pc.dyeKeep, pc.heatKeep);
+    // Nothing is carried out of a solid.
+    if (texture(mask, back).r > 0.5) dye = vec2(0.0);
+
+    vec2 p = uv * pc.heroPx;
+    for (int i = 0; i < pc.impulses; i++) {
+        vec2 d = p - imp[i].posRadius.xy;
+        float r = imp[i].posRadius.z;
+        float g = exp(-dot(d, d) / (r * r));
+        if (g < 1e-4) continue;
+        vec2 dir = d / max(length(d), 1.0);
+        vec2 tangent = vec2(-dir.y, dir.x);
+        vel += (imp[i].forceDensity.xy + tangent * imp[i].posRadius.w + dir * imp[i].extra.x) * g * pc.dt;
+        dye += imp[i].forceDensity.zw * g * pc.dt;
+    }
+    vel.y -= pc.buoyancy * dye.y * pc.dt;
+    imageStore(velDst, c, vec4(vel, 0.0, 0.0));
+    imageStore(dyeDst, c, vec4(max(dye, vec2(0.0)), 0.0, 0.0));
+}

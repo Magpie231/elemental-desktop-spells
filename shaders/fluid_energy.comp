@@ -1,0 +1,34 @@
+#version 460
+// Samples the grid on a coarse lattice and writes the mean kinetic and dye
+// energy to a host-visible buffer. Below 1e-4 the CPU stops dispatching.
+layout(local_size_x = 1) in;
+
+layout(binding = 0) uniform sampler2D vel;
+layout(binding = 1) uniform sampler2D dye;
+layout(binding = 2, std430) buffer Energy {
+    float kinetic; // mean |v|^2 / vRef^2
+    float density; // mean density + heat
+} outE;
+
+layout(push_constant) uniform Push {
+    float vRef;
+} pc;
+
+const ivec2 LATTICE = ivec2(64, 36);
+
+void main() {
+    float k = 0.0, d = 0.0;
+    for (int y = 0; y < LATTICE.y; y++) {
+        for (int x = 0; x < LATTICE.x; x++) {
+            vec2 uv = (vec2(x, y) + 0.5) / vec2(LATTICE);
+            // A few mips down so the lattice does not miss thin ribbons.
+            vec2 v = textureLod(vel, uv, 0.0).xy;
+            vec2 q = textureLod(dye, uv, 0.0).xy;
+            k += dot(v, v);
+            d += q.x + q.y;
+        }
+    }
+    float n = float(LATTICE.x * LATTICE.y);
+    outE.kinetic = k / n / (pc.vRef * pc.vRef);
+    outE.density = d / n;
+}

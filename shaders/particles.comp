@@ -1,0 +1,85 @@
+#version 460
+// Spark shard pool: spawn, advect through the fluid, bounce off colliders.
+layout(local_size_x = 64) in;
+
+struct Particle {
+    vec2 pos;   // hero px
+    vec2 vel;   // px/s
+    float age;  // s; >= life means dead
+    float life;
+    float seed;
+    float size; // px
+};
+layout(binding = 0, std430) buffer Pool {
+    Particle p[];
+};
+layout(binding = 1) uniform sampler2D fluidVel;
+layout(binding = 2) uniform sampler2D mask;
+
+layout(push_constant) uniform Push {
+    vec2 heroPx;
+    vec2 origin;      // spawn centre, hero px
+    vec2 radii;       // spawn ellipse radii, px
+    float dt;
+    float drag;       // 1/s coupling to the fluid
+    float gravity;    // px/s^2, down
+    float speed;      // px/s tangential ejection speed
+    uint spawnStart;  // ring index of the first particle to (re)spawn
+    uint spawnCount;
+    uint seed;
+    uint poolSize;
+    float lifeScale;
+    float sizeScale;
+} pc;
+
+float hash(uint x) {
+    x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
+    return float(x >> 8) / 16777216.0;
+}
+
+bool solidAt(vec2 px) {
+    vec2 uv = px / pc.heroPx;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return false;
+    return textureLod(mask, uv, 0.0).r > 0.5;
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.poolSize) return;
+    Particle q = p[i];
+
+    uint rel = (i + pc.poolSize - pc.spawnStart) % pc.poolSize;
+    if (rel < pc.spawnCount) {
+        uint h = pc.seed * 0x9E3779B9U + i * 0x85EBCA6BU;
+        float ang = hash(h) * 6.2831853;
+        float rad = sqrt(hash(h + 1U));
+        vec2 dir = vec2(cos(ang), sin(ang));
+        q.pos = pc.origin + dir * pc.radii * rad;
+        // Tangential ejection, alternating handedness, with some outward throw.
+        float hand = hash(h + 2U) < 0.5 ? -1.0 : 1.0;
+        vec2 tangent = vec2(-dir.y, dir.x) * hand;
+        q.vel = (tangent * (0.55 + 0.45 * hash(h + 3U)) + dir * (0.25 + 0.5 * hash(h + 4U))) * pc.speed;
+        q.age = 0.0;
+        q.life = (0.45 + 0.75 * hash(h + 5U)) * pc.lifeScale;
+        q.seed = hash(h + 6U);
+        q.size = (36.0 + 44.0 * hash(h + 7U)) * pc.sizeScale;
+    } else if (q.age < q.life) {
+        vec2 uv = q.pos / pc.heroPx;
+        vec2 flow = textureLod(fluidVel, uv, 0.0).xy;
+        q.vel += (flow - q.vel) * (1.0 - exp(-pc.drag * pc.dt));
+        q.vel.y += pc.gravity * pc.dt;
+        vec2 next = q.pos + q.vel * pc.dt;
+        if (solidAt(next)) {
+            // Collider normal from which axis step is blocked.
+            bool bx = solidAt(vec2(next.x, q.pos.y));
+            bool by = solidAt(vec2(q.pos.x, next.y));
+            if (bx || !by) q.vel.x = -q.vel.x * 0.45;
+            if (by || !bx) q.vel.y = -q.vel.y * 0.45;
+            next = q.pos + q.vel * pc.dt;
+            if (solidAt(next)) next = q.pos;
+        }
+        q.pos = next;
+        q.age += pc.dt;
+    }
+    p[i] = q;
+}

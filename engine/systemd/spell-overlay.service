@@ -1,0 +1,15 @@
+[Unit]
+Description=Elemental Desktop Spells: HDR overlay renderer
+Documentation=https://github.com/Magpie231/elemental-desktop-spells
+PartOf=graphical-session.target
+After=graphical-session.target spell-daemon.service
+Wants=spell-daemon.service
+
+[Service]
+ExecStart=%h/.local/bin/spell-overlay --assets %h/.local/share/elemental-spells/assets
+Restart=on-failure
+RestartSec=2
+Slice=app.slice
+
+[Install]
+WantedBy=graphical-session.target

@@ -8,21 +8,26 @@ Runtime for Elemental Desktop Spells (owner: Fable 5.2). A Cargo workspace:
 | `spell-daemon` | `spell-daemon/` | Binaries `spell-daemon` and `spell-ctl`. |
 | `spell-audio` | `audio/` | Realtime stem mixer with live cursor-to-DSP modulation. |
 
-`spell-overlay` is not in the workspace yet.
+| `spell-overlay` | `spell-overlay/` | Click-through Vulkan overlay on the hero output. Shaders live in `../shaders/` and are compiled into the binary at build time. |
 
 ## Build, test, run
 
 ```sh
 cd engine
-cargo test                 # 49 tests, no compositor or sound card needed
+cargo test                 # 59 tests, no compositor, GPU or sound card needed
 cargo build --release
 target/release/spell-daemon --assets ../assets
+target/release/spell-overlay --assets ../assets
 target/release/spell-ctl status
-engine/install.sh          # ~/.local/bin + a systemd user unit (not enabled)
+engine/install.sh          # ~/.local/bin + systemd user units (not enabled)
 ```
 
 Build needs only what is already on the target machine: `rustc`/`cargo`,
-`libasound2-dev`. Crates come from crates.io (`Cargo.lock` is committed).
+`libasound2-dev`, `libwayland-dev`, `libvulkan-dev` and the `libshaderc1`
+runtime library. `glslc` and the shaderc headers are not packaged here, so
+`third_party/shaderc/libshaderc_shared.so` is a symlink to Debian's
+`/usr/lib/x86_64-linux-gnu/libshaderc.so.1` and `.cargo/config.toml` points
+the `shaderc` crate at it; on another distribution, repoint that symlink. Crates come from crates.io (`Cargo.lock` is committed).
 
 ## spell-daemon
 
@@ -204,3 +209,59 @@ spell-ctl debug-overlay on|off
 follows the cast to `Decay` and prints the cast-relative event times (with
 `--json`, also the wall-clock time of the onset for lining up a recording).
 The same seed gives the same cast: same bounding box, confidence and origin.
+
+## spell-overlay
+
+A `zwlr_layer_shell_v1` surface (namespace `spell-overlay`, overlay layer,
+anchored to all four edges of the hero output, exclusive zone -1, keyboard
+interactivity none, empty input region) drawn with Vulkan 1.3.
+
+**Sleep.** The process holds no surface and no swapchain while nothing is
+playing: it blocks in `poll()` on the daemon socket. A `TracePreview` or
+`CastOnset` event creates the layer surface and swapchain; they are
+destroyed again when the spell has ended, the last shard has died and the
+fluid grid's mean energy has been below 1e-4 for a frame, and at once when
+the inhibitor engages. It also unsubscribes from the 1000 Hz pointer stream
+while asleep.
+
+**Frame.** Half-resolution fluid solve (advect + impulses, vorticity
+confinement, divergence, 16 warm-started Jacobi iterations, projection)
+with window rectangles rasterised into an obstacle mask; 512-slot compute
+shard pool advected by the fluid; scene into linear RGBA16F (lit smoke,
+6-way motion-vector flipbook, PBR sigil with erosion burn front, lit
+shards); three-level bloom of everything above reference white; composite
+with a highlight shoulder and blue-noise dither.
+
+**Timeline.** Everything is a function of time since the `CastOnset`
+timestamp (`src/choreo.rs`), never of frame count: sigil burns in over
+0.00-0.20 s from the central crossing outwards, rift frames 0-47 play over
+0.20-1.00 s and 48-63 over 1.00-1.20 s, 180-320 shards (by `intensity`)
+are emitted over 0.20-0.50 s, the sigil erodes tips-first over
+1.00-1.20 s, and the stage is empty by 2.00 s. Sigil height is the gesture
+bounding-box height clamped to 420-760 px. `Cancel` fades everything in
+0.15 s.
+
+**Colour.** With `--hdr auto` (default) the swapchain is
+`R16G16B16A16_SFLOAT` / `EXTENDED_SRGB_LINEAR` when the compositor offers
+it, with 1.0 taken as reference white and highlights rolled off towards
+`--peak-nits / --sdr-white-nits`; otherwise 8-bit sRGB with the same
+shoulder to 1.0. Alpha is premultiplied throughout.
+
+**Hot reload.** `spell-ctl reload-assets` makes the overlay re-read
+`manifest.json` and every KTX2 it names and swap them between frames. A set
+that fails to load is rejected and the loaded one stays.
+
+**Telemetry.** `$XDG_RUNTIME_DIR/elemental-spells/overlay_telemetry.json`
+is rewritten on every sleep and on the `dump_telemetry` control command:
+GPU frame time percentiles from Vulkan timestamp queries, frame intervals,
+wake time and cast-onset-to-first-frame latency.
+
+**Offscreen.** `spell-overlay --offscreen DIR [--size WxH] [--seed N]
+[--keys T,...]` renders one cast with no compositor at a fixed 120 Hz step
+through the same passes, writes the keyframes as PPM (SDR, over black) and
+prints GPU timings.
+
+Not implemented: desktop refraction behind the rift. It needs a live copy
+of the desktop (PipeWire screencast through the portal, which asks for
+consent, plus `libpipewire-0.3-dev`), so the overlay always runs the
+"degrade" path the spec allows.

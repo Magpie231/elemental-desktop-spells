@@ -1,0 +1,99 @@
+//! `assets/<spell>/manifest.json` (schema version 1) and its textures.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::gpu::{Gpu, Image, Res};
+use crate::ktx;
+
+pub struct Flipbook {
+    pub cols: f32,
+    pub rows: f32,
+    pub tile_px: f32,
+    pub gutter_px: f32,
+    pub frame_count: f32,
+    pub native_fps: f32,
+    pub mv_max_px: f32,
+    pub hdr_peak: f32,
+    /// rlt_a, bbf_e, emissive_hdr, mv
+    pub tex: [Image; 4],
+}
+
+pub struct PbrSet {
+    pub hdr_peak: f32,
+    /// albedo, normal, orm, emissive_hdr, thickness
+    pub tex: [Image; 5],
+}
+
+pub struct Assets {
+    pub tier: String,
+    pub rift: Flipbook,
+    pub embers: Flipbook,
+    pub sigil: PbrSet,
+    pub blue_noise: Image,
+}
+
+fn num(v: &Value, what: &str) -> Res<f32> {
+    v.as_f64().map(|f| f as f32).ok_or_else(|| format!("manifest: {what} missing"))
+}
+
+fn flipbook(gpu: &Gpu, dir: &Path, m: &Value, name: &str) -> Res<Flipbook> {
+    let f = &m["flipbooks"][name];
+    if f.is_null() {
+        return Err(format!("manifest: flipbook {name} missing"));
+    }
+    let gutter = num(&f["gutter_px"], "gutter_px")?;
+    if gutter < 4.0 {
+        return Err(format!("manifest: {name} gutter_px {gutter} is below the 4 px contract"));
+    }
+    let tex = |key: &str| -> Res<Image> {
+        let file = f["files"][key].as_str().ok_or_else(|| format!("manifest: {name}.files.{key} missing"))?;
+        ktx::load(gpu, &dir.join(file))
+    };
+    Ok(Flipbook {
+        cols: num(&f["atlas_grid"]["cols"], "atlas_grid.cols")?,
+        rows: num(&f["atlas_grid"]["rows"], "atlas_grid.rows")?,
+        tile_px: num(&f["tile_px"], "tile_px")?,
+        gutter_px: gutter,
+        frame_count: num(&f["frame_count"], "frame_count")?,
+        native_fps: num(&f["native_fps"], "native_fps")?,
+        mv_max_px: num(&f["mv_max_displacement_px"], "mv_max_displacement_px")?,
+        hdr_peak: num(&f["hdr_peak_radiance"], "hdr_peak_radiance")?,
+        tex: [tex("rlt_a")?, tex("bbf_e")?, tex("emissive_hdr")?, tex("mv")?],
+    })
+}
+
+impl Assets {
+    /// `root` is the repository's `assets/` directory.
+    pub fn load(gpu: &Gpu, root: &Path, spell: &str) -> Res<Assets> {
+        let dir = root.join(spell);
+        let path = dir.join("manifest.json");
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let m: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        if m["schema_version"] != 1 {
+            return Err(format!("{}: schema_version {} (expected 1)", path.display(), m["schema_version"]));
+        }
+        if m["normal_y_convention"] != "opengl_y_up" || m["premultiplied_alpha"] != true {
+            return Err(format!("{}: expected opengl_y_up normals and premultiplied alpha", path.display()));
+        }
+        let s = &m["pbr_sets"]["sigil_eight"];
+        let pbr = |key: &str| -> Res<Image> {
+            let file = s["files"][key].as_str().ok_or_else(|| format!("manifest: sigil_eight.files.{key} missing"))?;
+            ktx::load(gpu, &dir.join(file))
+        };
+        Ok(Assets {
+            tier: m["tier"].as_str().unwrap_or("?").to_string(),
+            rift: flipbook(gpu, &dir, &m, "rift_vortex")?,
+            embers: flipbook(gpu, &dir, &m, "spark_embers")?,
+            sigil: PbrSet { hdr_peak: num(&s["hdr_peak_radiance"], "sigil hdr_peak_radiance")?, tex: [pbr("albedo")?, pbr("normal")?, pbr("orm")?, pbr("emissive_hdr")?, pbr("thickness")?] },
+            blue_noise: ktx::load(gpu, &root.join("common/blue_noise_256.ktx2"))?,
+        })
+    }
+
+    pub fn destroy(&self, gpu: &Gpu) {
+        for i in self.rift.tex.iter().chain(&self.embers.tex).chain(&self.sigil.tex).chain(std::iter::once(&self.blue_noise)) {
+            gpu.destroy_image(i);
+        }
+    }
+}

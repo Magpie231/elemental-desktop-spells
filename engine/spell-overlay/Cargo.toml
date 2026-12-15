@@ -1,0 +1,21 @@
+[package]
+name = "spell-overlay"
+description = "Click-through 4K/120Hz HDR Vulkan layer-shell overlay for Elemental Desktop Spells"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+spell-ipc = { path = "../spell-ipc" }
+ash = "0.38"
+bytemuck = { version = "1", features = ["derive"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smithay-client-toolkit = { version = "0.19", default-features = false }
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+
+[build-dependencies]
+shaderc = "0.8"

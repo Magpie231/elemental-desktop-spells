@@ -1,0 +1,27 @@
+#version 460
+// Divergence of the velocity field, with no flow through solid cells.
+#include "fluid_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D vel;
+layout(binding = 1) uniform sampler2D mask;
+layout(binding = 2, r16f) uniform writeonly image2D divDst;
+
+vec2 velAt(ivec2 c, ivec2 size, vec2 centre) {
+    if (solidAt(mask, c, size)) return vec2(0.0);
+    // Open edge: zero gradient.
+    if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, size))) return centre;
+    return texelFetch(vel, c, 0).xy;
+}
+
+void main() {
+    ivec2 size = imageSize(divDst);
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(c, size))) return;
+    vec2 v = texelFetch(vel, c, 0).xy;
+    float l = velAt(c - ivec2(1, 0), size, v).x;
+    float r = velAt(c + ivec2(1, 0), size, v).x;
+    float t = velAt(c - ivec2(0, 1), size, v).y;
+    float b = velAt(c + ivec2(0, 1), size, v).y;
+    imageStore(divDst, c, vec4(0.5 * ((r - l) + (b - t))));
+}
