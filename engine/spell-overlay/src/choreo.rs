@@ -26,6 +26,36 @@ fn ramp(t: f32, t0: f32, t1: f32) -> f32 {
     ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
 }
 
+/// Knots of the rift flipbook curve for a 64-frame atlas: (time s, frame).
+const RIFT_KNOTS: [(f32, f32); 4] = [(T_RIFT_START, 0.0), (0.85, 29.0), (T_DECAY, 35.0), (T_COLLAPSE_END, 63.0)];
+
+/// Monotone cubic Hermite interpolation (Fritsch-Carlson tangents) through
+/// `RIFT_KNOTS`, scaled to the atlas' frame count.
+pub fn rift_frame(t: f32, frame_count: f32) -> f32 {
+    let k = RIFT_KNOTS;
+    let n = k.len();
+    let t = t.clamp(k[0].0, k[n - 1].0);
+    let slope = |i: usize| (k[i + 1].1 - k[i].1) / (k[i + 1].0 - k[i].0);
+    // Tangent at knot i: harmonic mean of the neighbouring secants, one-sided at the ends.
+    let tangent = |i: usize| -> f32 {
+        if i == 0 {
+            slope(0)
+        } else if i == n - 1 {
+            slope(n - 2)
+        } else {
+            let (a, b) = (slope(i - 1), slope(i));
+            let (ha, hb) = (k[i].0 - k[i - 1].0, k[i + 1].0 - k[i].0);
+            3.0 * (ha + hb) / ((2.0 * hb + ha) / a + (hb + 2.0 * ha) / b)
+        }
+    };
+    let i = (0..n - 1).rev().find(|&i| t >= k[i].0).unwrap_or(0);
+    let h = k[i + 1].0 - k[i].0;
+    let x = (t - k[i].0) / h;
+    let (x2, x3) = (x * x, x * x * x);
+    let f = (2.0 * x3 - 3.0 * x2 + 1.0) * k[i].1 + (x3 - 2.0 * x2 + x) * h * tangent(i) + (-2.0 * x3 + 3.0 * x2) * k[i + 1].1 + (x3 - x2) * h * tangent(i + 1);
+    (f * (frame_count - 1.0) / 63.0).clamp(0.0, frame_count - 1.0)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Cast {
     pub origin: [f32; 2],
@@ -69,19 +99,21 @@ impl Cast {
         Some(SigilDraw { centre: self.origin, half: [half, half], rotation: self.rotation, threshold, burn_gain, opacity: 1.0 })
     }
 
-    /// Frames 0..47 play out to the start of Decay, 48..63 are the collapse.
+    /// Flipbook frame as a function of time. The Hero atlas keeps its
+    /// luminous core up to about frame 29 and has lost it by frame 35, so
+    /// the bright part is spread over the whole summon and the smoke-only
+    /// tail is run through quickly during the collapse:
+    ///
+    ///   0.20 s -> frame 0,  0.85 s -> 29,  1.00 s -> 35,  1.20 s -> last.
+    ///
+    /// A monotone cubic through those knots (see `rift_frame`): strictly
+    /// increasing, continuous in slope, no held frame.
     pub fn rift(&self, t: f32, frame_count: f32) -> Option<RiftDraw> {
         if !(T_RIFT_START..T_COLLAPSE_END).contains(&t) {
             return None;
         }
-        let split = (frame_count * 0.75).floor();
-        let frame = if t < T_DECAY {
-            ramp(t, T_RIFT_START, T_DECAY) * (split - 1.0)
-        } else {
-            split - 1.0 + ramp(t, T_DECAY, T_COLLAPSE_END) * (frame_count - split)
-        };
         let half = self.sigil_h() * 0.95;
-        Some(RiftDraw { centre: self.origin, half: [half, half], frame: frame.min(frame_count - 1.0), opacity: ramp(t, T_RIFT_START, T_RIFT_START + 0.04) })
+        Some(RiftDraw { centre: self.origin, half: [half, half], frame: rift_frame(t, frame_count), opacity: ramp(t, T_RIFT_START, T_RIFT_START + 0.04) })
     }
 
     pub fn light(&self, t: f32) -> Light {
@@ -170,32 +202,52 @@ mod tests {
     }
 
     #[test]
-    fn rift_reaches_frame_48_at_decay_and_63_at_collapse() {
+    fn rift_holds_its_luminous_frames_through_the_summon() {
         let c = cast();
         assert!(c.rift(0.19, 64.0).is_none());
         assert_eq!(c.rift(0.2, 64.0).unwrap().frame, 0.0);
-        assert!((c.rift(0.9999, 64.0).unwrap().frame - 47.0).abs() < 0.05);
-        assert!((c.rift(1.1, 64.0).unwrap().frame - 55.0).abs() < 0.05);
-        assert!(c.rift(1.1999, 64.0).unwrap().frame <= 63.0);
+        assert!((c.rift(0.85, 64.0).unwrap().frame - 29.0).abs() < 0.01);
+        assert!((c.rift(1.0, 64.0).unwrap().frame - 35.0).abs() < 0.01);
+        // The core (gone by frame 35 in the Hero atlas) is still on screen when the sigil starts to erode.
+        assert!(c.rift(T_SIGIL_OUT, 64.0).unwrap().frame < 32.0);
+        let last = c.rift(1.1999, 64.0).unwrap().frame;
+        assert!(last > 62.5 && last <= 63.0, "ends on frame {last}");
         assert!(c.rift(1.2, 64.0).is_none());
+        assert_eq!(c.rift(1.25, 64.0).map(|r| r.frame), None);
     }
 
     #[test]
-    fn frame_index_is_continuous_so_playback_is_rate_independent() {
+    fn rift_frame_is_strictly_monotonic_with_no_held_frame() {
         let c = cast();
-        // Sampled at 120 Hz and at 60 Hz, the frame index at a shared time is identical.
+        // 1 kHz sweep: every step advances, none by as much as a whole frame per 120 Hz tick.
+        let mut prev = -1.0f32;
+        let mut max_step = 0.0f32;
+        for i in 0..1000 {
+            let t = 0.2 + i as f32 * 0.001;
+            let f = c.rift(t, 64.0).unwrap().frame;
+            assert!(f > prev || (i == 0 && f == 0.0), "not increasing at t = {t}: {prev} -> {f}");
+            if i > 0 {
+                max_step = max_step.max(f - prev);
+            }
+            prev = f;
+        }
+        // Fastest stretch is the collapse: 28 frames in 0.2 s is 1.2 frames per 120 Hz tick on average.
+        assert!(max_step * (1000.0 / 120.0) < 2.5, "fastest advance is {} frames per 120 Hz tick", max_step * 1000.0 / 120.0);
+        // Slowest stretch still moves: no static frame for the optical-flow blend to sit on.
+        let slowest = (0..999).map(|i| rift_frame(0.2 + (i + 1) as f32 * 0.001, 64.0) - rift_frame(0.2 + i as f32 * 0.001, 64.0)).fold(f32::MAX, f32::min);
+        assert!(slowest * 1000.0 > 20.0, "slowest advance is {} frames/s", slowest * 1000.0);
+    }
+
+    #[test]
+    fn frame_index_depends_on_time_only_so_playback_is_rate_independent() {
+        let c = cast();
         for i in 0..60 {
-            let t = 0.2 + i as f32 / 60.0;
-            let a = c.rift(t, 64.0).map(|r| r.frame);
+            let a = c.rift(0.2 + i as f32 / 60.0, 64.0).map(|r| r.frame);
             let b = c.rift(0.2 + (i * 2) as f32 / 120.0, 64.0).map(|r| r.frame);
             assert_eq!(a, b);
         }
-        let mut prev = 0.0;
-        for i in 0..=120 {
-            let f = c.rift(0.2 + i as f32 / 120.0 * 0.999, 64.0).unwrap().frame;
-            assert!(f >= prev && f - prev < 1.0, "frame jumps from {prev} to {f}");
-            prev = f;
-        }
+        // A shorter atlas keeps the same shape.
+        assert!((rift_frame(0.85, 32.0) - 29.0 * 31.0 / 63.0).abs() < 0.01);
     }
 
     #[test]

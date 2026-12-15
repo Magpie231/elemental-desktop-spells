@@ -74,6 +74,8 @@ pub struct Telemetry {
     pub inhibit_fade_ms: f32,
     /// Peak output level during that fade (0 when nothing was playing).
     pub inhibit_fade_peak: f32,
+    /// Times the loop bed has wrapped from its loop end to its loop start.
+    pub bed_wraps: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -504,6 +506,7 @@ impl Mixer {
                 self.bed_pos += self.c_rate;
                 if self.bed_pos >= loop1 {
                     self.bed_pos -= loop1 - loop0;
+                    self.tele.bed_wraps += 1;
                 }
             }
 

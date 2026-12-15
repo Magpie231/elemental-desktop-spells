@@ -35,6 +35,7 @@ struct Args {
     spawn: Option<Vec<String>>,
     bridge: bool,
     audio: bool,
+    evdev: bool,
     assets: PathBuf,
 }
 
@@ -47,6 +48,7 @@ fn usage() -> ! {
          \x20 --no-spawn         do not spawn anything on cast\n\
          \x20 --no-bridge        do not load the KWin bridge script (replay-only testing)\n\
          \x20 --no-audio         do not open an audio stream\n\
+         \x20 --no-evdev         do not read input devices (replay only; for nested test sessions)\n\
          \x20 --assets DIR       spell assets directory (default: $SPELL_ASSETS or ./assets)\n\
          \x20 --status           print the running daemon's status and exit"
     );
@@ -60,6 +62,7 @@ fn parse_args() -> Args {
         spawn: Some(vec!["konsole".into()]),
         bridge: true,
         audio: true,
+        evdev: true,
         assets: std::env::var_os("SPELL_ASSETS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("assets")),
     };
     let mut it = std::env::args().skip(1);
@@ -79,6 +82,7 @@ fn parse_args() -> Args {
             "--no-spawn" => a.spawn = None,
             "--no-bridge" => a.bridge = false,
             "--no-audio" => a.audio = false,
+            "--no-evdev" => a.evdev = false,
             "--assets" => a.assets = PathBuf::from(val()),
             "--status" => {
                 let code = std::process::Command::new(std::env::current_exe().unwrap().with_file_name("spell-ctl"))
@@ -110,6 +114,9 @@ struct Replay {
     seed: u32,
     force_bare: bool,
     last: Option<(f32, f32)>,
+    /// QA: keep the trace bed sounding until this time (`hold_preview`).
+    hold_bed_until_ns: u64,
+    last_hold_ns: u64,
 }
 
 struct Core {
@@ -628,9 +635,23 @@ impl Core {
                         seed: v["seed"].as_u64().unwrap_or(0) as u32,
                         force_bare: v["force_bare"].as_bool().unwrap_or(true),
                         last: None,
+                        hold_bed_until_ns: 0,
+                        last_hold_ns: 0,
                     });
                 }
                 self.send_to(id, &reply(ok, "inject_replay_start"));
+            }
+            // QA aid (pan and loop-wrap check): sustain the trace bed for
+            // `duration` seconds of an injected replay, whatever is drawn.
+            "hold_preview" => {
+                let ok = match self.replay.as_mut() {
+                    Some(r) => {
+                        r.hold_bed_until_ns = now_ns() + (v["duration"].as_f64().unwrap_or(0.0).clamp(0.0, 30.0) * 1e9) as u64;
+                        true
+                    }
+                    None => false,
+                };
+                self.send_to(id, &reply(ok, "hold_preview"));
             }
             "inject_replay_stop" => {
                 self.replay = None;
@@ -678,12 +699,20 @@ impl Core {
         }
         let last = r.last.replace((p.x_px, p.y_px)).unwrap_or((p.x_px, p.y_px));
         let force = r.force_bare;
+        let now = now_ns();
+        let hold = now < r.hold_bed_until_ns && now - r.last_hold_ns >= 200_000_000;
+        if hold {
+            r.last_hold_ns = now;
+        }
         self.buttons = p.buttons_mask;
         let scale = self.world.hero().map(|h| h.scale).unwrap_or(1.0);
         let (gx, gy) = self.world.from_hero_px(p.x_px, p.y_px);
         let (dx, dy) = ((p.x_px - last.0) as f64 / scale, (p.y_px - last.1) as f64 / scale);
         self.last_raw_ns = p.timestamp_ns;
         self.sample(p.timestamp_ns, gx, gy, dx, dy, Some(force));
+        if hold {
+            self.sfx.preview();
+        }
     }
 
     fn handle(&mut self, e: Evt) -> bool {
@@ -771,7 +800,7 @@ fn main() {
     }
 
     let input = InputCtl::new();
-    {
+    if args.evdev {
         let (ctl, tx) = (input.clone(), tx.clone());
         std::thread::Builder::new().name("evdev".into()).spawn(move || input::run(ctl, tx)).unwrap();
     }

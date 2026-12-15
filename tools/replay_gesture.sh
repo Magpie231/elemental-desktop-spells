@@ -3,12 +3,19 @@
 #
 #   tools/replay_gesture.sh --spell 00_konsole_summon --seed 4201 [--out-dir qa/00_konsole_summon]
 #       [--capture auto|wf-recorder|offscreen] [--summon] [--keep-running]
+#       [--gpu-wait SECONDS] [--allow-busy-gpu]
 #
 # Draws the seeded 1000 Hz vertical 8 into spell-daemon (replay_synthetic
 # samples), records it, and writes into the out dir:
 #   capture.mp4            video + the spell's audio
 #   keyframes/t_<T>s.png   T = 0.0 0.2 0.5 1.0 2.0 s after CastOnset
+#   pan_loop_verify.wav    the trace bed during a 10 % -> 90 % pointer sweep
 #   perf_telemetry.json    measurements and pass/fail against the budgets
+#
+# GPU work here and the asset bakes share one machine, so the whole run holds
+# /tmp/elemental-spells-gpu.lock (waiting up to --gpu-wait seconds, default
+# 3600, for whoever has it) and starts only once gpu_busy_percent is at or
+# below 5 %. --allow-busy-gpu runs anyway; the telemetry then fails that check.
 #
 # Capture backends:
 #   wf-recorder  records the hero output and the default sink. It needs
@@ -34,6 +41,8 @@ capture=auto
 summon=0
 keep=0
 hero=DP-1
+gpu_wait=3600
+allow_busy_gpu=0
 
 die() { echo "replay_gesture: $*" >&2; exit 1; }
 
@@ -46,6 +55,8 @@ while [ $# -gt 0 ]; do
         --hero) hero=${2:?}; shift 2 ;;
         --summon) summon=1; shift ;;
         --keep-running) keep=1; shift ;;
+        --gpu-wait) gpu_wait=${2:?}; shift 2 ;;
+        --allow-busy-gpu) allow_busy_gpu=1; shift ;;
         -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
@@ -65,6 +76,36 @@ for exe in spell-daemon spell-overlay spell-ctl; do
 done
 ctl="$bin/spell-ctl"
 runtime="${XDG_RUNTIME_DIR:?}/elemental-spells"
+
+# --- GPU courtesy lock -----------------------------------------------------------
+# Bakes and benchmarks on this machine take turns on /tmp/elemental-spells-gpu.lock.
+# Hold it for the whole run (fd 9; the daemon and overlay are started without
+# it so --keep-running does not keep the lock), then require a quiet GPU.
+gpu_lock=/tmp/elemental-spells-gpu.lock
+gpu_busy() { cat /sys/class/drm/card*/device/gpu_busy_percent 2>/dev/null | sort -n | tail -n1; }
+exec 9>>"$gpu_lock" || die "cannot open $gpu_lock"
+lock_t0=$(date +%s)
+if ! flock -n 9; then
+    echo "replay_gesture: waiting for $gpu_lock (another GPU job holds it; up to ${gpu_wait}s)" >&2
+    flock -w "$gpu_wait" 9 || die "$gpu_lock was still held after ${gpu_wait}s"
+fi
+lock_waited=$(( $(date +%s) - lock_t0 ))
+# Quiet means: five consecutive one-per-200-ms readings at or below 5 %.
+gpu_idle_max=""
+for _ in $(seq 150); do
+    worst=0
+    for _ in 1 2 3 4 5; do
+        b=$(gpu_busy); b=${b:-0}
+        [ "$b" -gt "$worst" ] && worst=$b
+        sleep 0.2
+    done
+    if [ "$worst" -le 5 ]; then gpu_idle_max=$worst; break; fi
+done
+if [ -z "$gpu_idle_max" ]; then
+    [ "$allow_busy_gpu" = 1 ] || die "the GPU did not go idle (gpu_busy_percent stayed above 5 %, last $worst %); close what is using it or pass --allow-busy-gpu"
+    echo "replay_gesture: GPU busy ($worst %), continuing because of --allow-busy-gpu" >&2
+    gpu_idle_max=$worst
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/replay_gesture.XXXXXX")
 started=()
 recorder=""
@@ -75,6 +116,8 @@ cleanup() {
     if [ "$keep" = 0 ]; then
         for pid in "${started[@]}"; do kill "$pid" 2>/dev/null || true; done
     fi
+    # Debug aid: SPELL_KEEP_WORK=DIR keeps the intermediate logs and JSON.
+    if [ -n "${SPELL_KEEP_WORK:-}" ]; then mkdir -p "$SPELL_KEEP_WORK" && cp "$work"/*.json "$work"/*.txt "$work"/*.log "$SPELL_KEEP_WORK"/ 2>/dev/null || true; fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -93,7 +136,7 @@ daemon_pid=$(pgrep -u "$(id -u)" -x spell-daemon | head -n1 || true)
 if [ -z "$daemon_pid" ]; then
     args=(--hero "$hero" --assets "$repo/assets")
     [ "$summon" = 1 ] || args+=(--no-spawn)
-    "$bin/spell-daemon" "${args[@]}" >"$work/daemon.log" 2>&1 &
+    "$bin/spell-daemon" "${args[@]}" >"$work/daemon.log" 2>&1 9>&- &
     daemon_pid=$!
     started+=("$daemon_pid")
 fi
@@ -102,7 +145,7 @@ status >/dev/null 2>&1 || die "spell-daemon did not come up: $(tail -n 3 "$work/
 
 overlay_pid=$(pgrep -u "$(id -u)" -x spell-overlay | head -n1 || true)
 if [ -z "$overlay_pid" ]; then
-    "$bin/spell-overlay" --hero "$hero" --assets "$repo/assets" >"$work/overlay.log" 2>&1 &
+    "$bin/spell-overlay" --hero "$hero" --assets "$repo/assets" >"$work/overlay.log" 2>&1 9>&- &
     overlay_pid=$!
     started+=("$overlay_pid")
 fi
@@ -168,11 +211,46 @@ wait_asleep() {  # $1 = sleep count before the cast
     done
     return 1
 }
-contention() { python3 -c 'import glob,json
+# Load, GPU business, and which processes the GPU time is going to (DRM fdinfo, sampled over 1 s).
+contention() { python3 - <<'CONTENTION'
+import glob,json,re,time
+def gfx():
+    r = {}
+    for f in glob.glob("/proc/[0-9]*/fdinfo/*"):
+        try:
+            t = open(f).read()
+        except OSError:
+            continue
+        m = re.search(r"drm-engine-gfx:\s+(\d+)", t)
+        c = re.search(r"drm-client-id:\s+(\d+)", t)
+        if m:
+            r[(f.split("/")[2], c.group(1) if c else f)] = int(m.group(1))
+    return r
+a = gfx(); time.sleep(1.0); b = gfx()
+per = {}
+for k, v in b.items():
+    per[k[0]] = per.get(k[0], 0) + v - a.get(k, v)
+top = []
+for pid, ns in sorted(per.items(), key=lambda x: -x[1])[:4]:
+    if ns < 5e6:
+        continue
+    try:
+        name = open("/proc/%s/comm" % pid).read().strip()
+    except OSError:
+        name = "?"
+    # Only name what matters here (the desktop itself, a bake, this engine); a
+    # telemetry file that gets committed is no place for a list of the user's programs.
+    if name not in ("plasmashell", "kwin_wayland", "Xwayland", "blender", "spell-overlay"):
+        name = "other application"
+    top.append({"process": name, "gpu_time_percent": round(ns / 1e7, 1)})
 busy = [int(open(p).read()) for p in glob.glob("/sys/class/drm/card*/device/gpu_busy_percent")]
-print(json.dumps({"load_average_1min": float(open("/proc/loadavg").read().split()[0]), "gpu_busy_percent": max(busy) if busy else None}))'; }
+print(json.dumps({"load_average_1min": float(open("/proc/loadavg").read().split()[0]), "gpu_busy_percent": max(busy) if busy else None, "gpu_clients": top}))
+CONTENTION
+}
 contention >"$work/contention_before.json"
 sleeps_before=$(sleeps)
+# The graph quantum that is really in force while the cast plays.
+if command -v pw-top >/dev/null; then pw-top -b -n 7 >"$work/pwtop.txt" 2>/dev/null & pwtop_pid=$!; else pwtop_pid=""; : >"$work/pwtop.txt"; fi
 "$ctl" replay --seed "$seed" --json >"$work/replay.json" &
 replay_pid=$!
 # RTPC snapshots while the gesture is being drawn and the spell plays.
@@ -183,6 +261,8 @@ for _ in $(seq 16); do
 done
 wait "$replay_pid" || die "the replay did not produce a cast: $(cat "$work/replay.json")"
 status >"$work/status_cast.json"
+[ -z "$pwtop_pid" ] || wait "$pwtop_pid" 2>/dev/null || true
+pw-dump >"$work/pwdump.json" 2>/dev/null || echo '[]' >"$work/pwdump.json"
 # Let the spell play out and the overlay go back to sleep (it writes its
 # telemetry when it does).
 wait_asleep "$sleeps_before" || die "spell-overlay did not go back to sleep after the cast"
@@ -199,6 +279,32 @@ status >"$work/status_idle.json"
 idle_cpu0=$(( $(cpu_ticks "$daemon_pid") + $(cpu_ticks "$overlay_pid") ))
 sleep 2
 idle_cpu1=$(( $(cpu_ticks "$daemon_pid") + $(cpu_ticks "$overlay_pid") ))
+
+# --- pan and loop-wrap pass --------------------------------------------------------
+# Sweep the pointer from 10 % to 90 % of the hero output's width with the trace
+# bed held for 3.2 s, which carries it across its loop point, and record what
+# the daemon plays.
+link_daemon_to() {  # $1 = recorder node name
+    for _ in $(seq 30); do pw-link -i 2>/dev/null | grep -q "^$1:input_FL\$" && break; sleep 0.05; done
+    while read -r port; do
+        case "$port" in
+            *"[spell-daemon]:output_FL") pw-link "$port" "$1:input_FL" || true ;;
+            *"[spell-daemon]:output_FR") pw-link "$port" "$1:input_FR" || true ;;
+        esac
+    done < <(pw-link -o)
+}
+pw-record -P '{ node.name=spell-pan-capture node.autoconnect=false }' --rate 48000 --channels 2 "$work/pan_loop.wav" >/dev/null 2>&1 &
+recorder=$!
+link_daemon_to spell-pan-capture
+sleep 0.2
+"$ctl" sweep --from 0.10 --to 0.90 --duration 3.2 >"$work/sweep.json" || die "the pan sweep was refused"
+sleep 0.5
+kill -INT "$recorder" 2>/dev/null || true
+wait "$recorder" 2>/dev/null || true
+recorder=""
+cp "$work/pan_loop.wav" "$out/pan_loop_verify.wav"
+sleeps_before=$(sleeps)
+for _ in $(seq 60); do [ "$(status | field audio.stream)" != '"running"' ] && break; sleep 0.1; done
 
 # --- inhibitor self-test --------------------------------------------------------
 # Engage the manual inhibitor in the middle of a cast: audio must be faded and
@@ -275,8 +381,9 @@ else
 fi
 
 # --- report ---------------------------------------------------------------------
-python3 - "$work" "$out" "$capture" "$seed" "$spell" "$cork_ms" "$refused" "$idle_cpu0" "$idle_cpu1" "$inh_cpu0" "$inh_cpu1" "$rec_start" <<'PY'
-import json, os, subprocess, sys, datetime
+python3 - "$work" "$out" "$capture" "$seed" "$spell" "$cork_ms" "$refused" "$idle_cpu0" "$idle_cpu1" "$inh_cpu0" "$inh_cpu1" "$rec_start" "$gpu_idle_max" "$lock_waited" <<'PY'
+import array, json, math, os, subprocess, sys, datetime, wave
+gpu_idle_max, lock_waited = sys.argv[13:15]
 
 work, out, capture, seed, spell, cork_ms, refused, idle0, idle1, inh0, inh1, rec_start = sys.argv[1:13]
 load = lambda name: json.load(open(os.path.join(work, name)))
@@ -373,6 +480,104 @@ inhibitor["pass"] = bool(
     and inhibitor["overlay_state"] == "asleep" and inh_cpu_ms <= 20.0 and inhibitor["replay_refused_while_inhibited"] and inhibitor["resumed"]
 )
 
+# --- pan / loop -----------------------------------------------------------------
+def pan_loop():
+    sweep = load("sweep.json")
+    try:
+        w = wave.open(os.path.join(work, "pan_loop.wav"))
+        rate = w.getframerate()
+        pcm = array.array("h", w.readframes(w.getnframes()))
+    except Exception as e:
+        return {"pass": False, "error": "no recording: %s" % e, "sweep": sweep}
+    left, right = pcm[0::2], pcm[1::2]
+    n = len(left)
+    def db(x):
+        return 20 * math.log10(math.sqrt(sum(v * v for v in x) / max(len(x), 1)) / 32768 + 1e-12)
+    sounding = [i for i in range(0, n, 16) if abs(left[i]) + abs(right[i]) > 6]
+    if not sounding or sounding[-1] - sounding[0] < rate:
+        return {"pass": False, "error": "the recording is silent", "sweep": sweep}
+    # The bed starts with the sweep's first sample. Only the sweep itself is
+    # analysed: once it ends the real pointer steers the pan again.
+    a = sounding[0]
+    b = min(sounding[-1], a + int((sweep.get("duration_s") or 3.2) * rate) - int(0.05 * rate))
+    win = int(0.4 * rate)
+    head = (db(left[a:a + win]), db(right[a:a + win]))
+    tail = (db(left[b - win:b]), db(right[b - win:b]))
+    profile = []
+    for k in range(8):
+        i = a + (b - a - win) * k // 7
+        profile.append({"t_s": round((i - a) / rate, 2), "left_dbfs": round(db(left[i:i + win]), 1), "right_dbfs": round(db(right[i:i + win]), 1),
+                        "left_minus_right_db": round(db(left[i:i + win]) - db(right[i:i + win]), 1)})
+    # Click scan: a discontinuity (such as a bad loop splice) is a sample step far
+    # above the steps around it. Compare every step of the mono mix with the RMS
+    # step of the 20 ms around it, over the whole sustained part.
+    mono = [(left[i] + right[i]) * 0.5 for i in range(a, b)]
+    steps = [abs(mono[i + 1] - mono[i]) for i in range(len(mono) - 1)]
+    w20 = int(0.02 * rate)
+    acc = [0.0]
+    for v in steps:
+        acc.append(acc[-1] + v * v)
+    worst, clicks = 0.0, 0
+    for i in range(w20, len(steps) - w20):
+        local = math.sqrt((acc[i + w20] - acc[i - w20]) / (2 * w20)) + 1e-9
+        r = steps[i] / local
+        worst = max(worst, r)
+        clicks += r > 8.0
+    start_lr = head[0] - head[1]
+    end_rl = tail[1] - tail[0]
+    r = {
+        "file": "pan_loop_verify.wav",
+        "what": "spell-ctl sweep: pointer moved in a straight line (eased in and out) from 10 % to 90 % of the hero output's width in 3.2 s with the trace bed (loop_bed.wav) held; "
+                "recorded from spell-daemon's own PipeWire stream. Levels are measured inside the sweep only; the file runs on a little past it.",
+        "sustained_s": round((b - a) / rate, 3),
+        "bed_loop_wraps_during_sweep": sweep.get("bed_wraps"),
+        "bed_loop_length_s": 2.4,
+        "casts_during_sweep": sweep.get("casts_during_sweep"),
+        "left_minus_right_db_at_start": round(start_lr, 2),
+        "right_minus_left_db_at_end": round(end_rl, 2),
+        "left_right_swing_db": round(start_lr + end_rl, 2),
+        "level_profile": profile,
+        "rtpc_snapshots": sweep.get("snapshots"),
+        "click_scan": {
+            "method": "every sample step of the mono mix divided by the RMS step of the surrounding 40 ms; a click is a ratio above 8",
+            "largest_ratio": round(worst, 2),
+            "clicks": int(clicks),
+        },
+    }
+    r["pass"] = bool(r["sustained_s"] >= 3.0 and (r["bed_loop_wraps_during_sweep"] or 0) >= 1 and start_lr >= 6.0 and end_rl >= 6.0 and clicks == 0 and r["casts_during_sweep"] == 0)
+    return r
+
+pan = pan_loop()
+
+# --- audio latency ----------------------------------------------------------------
+def graph():
+    """The daemon stream's row and its driver's row from pw-top, last sample taken during the cast."""
+    rows, driver, found = [], None, None
+    for line in open(os.path.join(work, "pwtop.txt"), errors="replace"):
+        f = line.split()
+        if len(f) < 10 or f[0] not in ("R", "S", "I", "C"):
+            continue
+        # Columns: S ID QUANT RATE WAIT BUSY W/Q B/Q ERR FORMAT(3 fields) [+] NAME
+        follower = len(f) > 12 and f[12] == "+"
+        if not follower:
+            driver = f
+        elif "[spell-daemon]" in line and f[0] == "R" and driver and driver[2].isdigit() and int(driver[2]) > 0:
+            found = {"driver": " ".join(driver[12:]), "driver_quantum_frames": int(driver[2]), "rate_hz": int(driver[3]),
+                     "stream_quantum_frames": int(f[2]), "stream_xruns": int(f[8]) if f[8].isdigit() else None}
+    return found
+
+def sink_headroom(name):
+    try:
+        for o in json.load(open(os.path.join(work, "pwdump.json"))):
+            p = o.get("info", {}).get("props", {})
+            if o.get("type") == "PipeWire:Interface:Node" and p.get("node.name") == name:
+                return p.get("api.alsa.headroom")
+    except Exception:
+        pass
+    return None
+
+g = graph()
+
 def pw_meta():
     try:
         r = subprocess.run(["pw-metadata", "-n", "settings"], capture_output=True, text=True, timeout=3).stdout
@@ -389,15 +594,29 @@ def probe(path):
     except Exception as e:
         return str(e)
 
+rate = s_cast["audio"]["sample_rate_hz"]
+callback_ms = round(s_cast["audio"]["buffer_frames"] * 1000.0 / rate, 3) if s_cast["audio"]["buffer_frames"] else None
+quantum_frames = g["driver_quantum_frames"] if g else (pw_quantum or {}).get("clock.quantum")
+quantum_ms = round(quantum_frames * 1000.0 / (g["rate_hz"] if g else rate), 3) if quantum_frames else None
+headroom = sink_headroom(g["driver"]) if g else None
+headroom_ms = round(headroom * 1000.0 / rate, 3) if isinstance(headroom, int) else None
+total_ms = round(latency + quantum_ms + (headroom_ms or 0.0), 2) if quantum_ms is not None else None
+
 budgets = {
     "gpu_frame_p99_ms_max": 4.0,
     "idle_gpu_ms": 0.0,
     "gesture_to_audio_onset_ms_max": 25.0,
+    "audio_total_latency_ms_max": 25.0,
+    "pan_left_right_db_min": 6.0,
+    "gpu_busy_percent_before_start_max": 5,
 }
 checks = {
+    "gpu_idle_before_start": int(gpu_idle_max) <= 5,
     "gpu_frame_p99": gpu["p99"] is not None and gpu["p99"] <= 4.0,
     "idle_zero_frames": ov["state"] == "asleep" and idle_cpu_ms <= 20.0,
     "audio_onset_latency": 0.0 < latency <= 25.0,
+    "audio_total_latency": total_ms is not None and 0.0 < latency and total_ms <= 25.0,
+    "pan_and_loop": pan["pass"],
     "inhibitor_self_test": inhibitor["pass"],
     "replay_cast": bool(replay["cast"]),
 }
@@ -408,6 +627,8 @@ report = {
     "asset_tier": {"visual": ov["asset_tier"], "audio": s_cast["audio"]["tier"]},
     "gpu": ov["gpu"],
     "system_contention_before_cast": load("contention_before.json"),
+    "gpu_courtesy_lock": {"file": "/tmp/elemental-spells-gpu.lock", "held_for_whole_run": True, "waited_s": int(lock_waited),
+                          "gpu_busy_percent_max_over_1s_before_start": int(gpu_idle_max)},
     "hero_output": s_cast["kwin"]["hero"],
     "budgets": budgets,
     "checks": checks,
@@ -435,6 +656,18 @@ report = {
         "gesture_to_audio_onset_ms_warmup_cast": s_warm["audio"]["last_onset_latency_ms"],
         "latency_definition": "cast recognised -> first onset sample handed to the audio device callback; what follows is not included: one device period (buffer_frames), the PipeWire graph quantum and the DAC (the ALSA route reports an output delay of %s ms, i.e. it does not report one)" % s_cast["audio"]["output_delay_ms"],
         "pipewire_quantum": pw_quantum,
+        "requested_node_latency": s_cast["audio"].get("requested_node_latency"),
+        "callback_ms": callback_ms,
+        "pipewire_quantum_ms": quantum_ms,
+        "graph_during_cast": {k: v for k, v in g.items() if k != "driver"} if g else None,
+        "sink_headroom_ms": headroom_ms,
+        "estimated_total_latency_ms": total_ms,
+        "estimated_total_latency_definition": "gesture_to_audio_onset_ms (cast recognised -> mixer renders the first onset sample, measured) + one PipeWire graph quantum actually in force on the "
+            "driver during the cast (pw-top) + the sink's ALSA headroom where it has one. The DAC's own conversion and USB transfer are not included.",
+        "quantum_note": None if quantum_frames is None or not pw_quantum or quantum_frames <= 128 else (
+            "spell-daemon asks for %s; the graph ran at %d frames because this system's clock.min-quantum is %s (set in the user's PipeWire configuration). "
+            "The engine cannot go below it and this harness does not change system audio settings." % (s_cast["audio"].get("requested_node_latency"), quantum_frames, pw_quantum.get("clock.min-quantum"))),
+        "pan_loop_verify": pan,
         "rtpc_snapshots": snaps,
     },
     "gesture": {
@@ -463,7 +696,16 @@ report = {
         "offscreen_render": off or None,
     },
 }
+# tools/capture_composite.sh keeps its report in the same file; carry it over.
+try:
+    previous = json.load(open(os.path.join(out, "perf_telemetry.json")))
+    if "composite_capture" in previous:
+        report["composite_capture"] = previous["composite_capture"]
+except Exception:
+    pass
 json.dump(report, open(os.path.join(out, "perf_telemetry.json"), "w"), indent=2)
-print(json.dumps({"pass": report["pass"], "checks": checks, "gpu_frame_ms": gpu, "gesture_to_audio_onset_ms": latency, "capture": capture}, indent=2))
+print(json.dumps({"pass": report["pass"], "checks": checks, "gpu_frame_ms": gpu, "frame_interval_ms": ov["frame_interval_ms"], "gesture_to_audio_onset_ms": latency,
+                  "pipewire_quantum_ms": quantum_ms, "estimated_total_latency_ms": total_ms,
+                  "pan": {k: pan.get(k) for k in ("left_minus_right_db_at_start", "right_minus_left_db_at_end", "bed_loop_wraps_during_sweep", "click_scan", "error")}, "capture": capture}, indent=2))
 sys.exit(0 if report["pass"] else 3)
 PY

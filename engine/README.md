@@ -9,12 +9,13 @@ Runtime for Elemental Desktop Spells (owner: Fable 5.2). A Cargo workspace:
 | `spell-audio` | `audio/` | Realtime stem mixer with live cursor-to-DSP modulation. |
 
 | `spell-overlay` | `spell-overlay/` | Click-through Vulkan overlay on the hero output. Shaders live in `../shaders/` and are compiled into the binary at build time. |
+| `spell-poke` | `qa-poke/` | QA only, not installed: one synthetic pointer click through KWin's `org_kde_kwin_fake_input`, for the click-through self-test in `tools/capture_composite.sh`. KWin offers that protocol only to clients it trusts, so it does nothing in a normal session. |
 
 ## Build, test, run
 
 ```sh
 cd engine
-cargo test                 # 59 tests, no compositor, GPU or sound card needed
+cargo test                 # 60 tests, no compositor, GPU or sound card needed
 cargo build --release
 target/release/spell-daemon --assets ../assets
 target/release/spell-overlay --assets ../assets
@@ -47,7 +48,10 @@ desktop is idle.
 | `server.rs` | Accepts clients on `$XDG_RUNTIME_DIR/elemental-spells/overlay.sock` (0600, directory 0700). |
 
 Options: `--hero NAME`, `--chord side|rmb|none`, `--summon-cmd CMD`,
-`--no-spawn`, `--no-bridge`, `--no-audio`, `--assets DIR`, `--status`.
+`--no-spawn`, `--no-bridge`, `--no-audio`, `--no-evdev`, `--assets DIR`,
+`--status`. `--no-evdev` leaves the input devices alone, so the daemon
+reacts to replays only; `tools/capture_composite.sh` uses it for its nested
+session.
 
 ### Input permission
 
@@ -185,12 +189,23 @@ pan, a read-offset Haas delay). A native PipeWire client would need
 - The stream is started when motion first becomes gesture-eligible, corked
   after 3 silent seconds, and corked 80 ms after the inhibitor engages.
 
-Measured on the target machine (PipeWire quantum 1024 frames = 21.3 ms),
-cast command to first rendered onset frame: 1.5 ms after a drawn stroke
-(stream already warm), 15 ms on a warm stream mid-quantum, 36 ms when the
-stream has to be opened cold (only `spell-ctl cast` does that; a drawn
-gesture always warms it first). `output_delay_ms` reads 0: the ALSA route
-does not report device delay.
+**Latency.** The stream is opened with a 128-frame buffer (2.67 ms
+callbacks) and `PIPEWIRE_LATENCY=128/48000` unless that variable is already
+set; `systemd/spell-daemon.service` sets the same. On this machine the ALSA
+default device is the PulseAudio plug-in served by `pipewire-pulse`, where
+the request arrives as the stream's `node.latency`. It is a request only:
+the PipeWire graph never runs below the system's `clock.min-quantum`, which
+is a per-machine setting the engine does not touch. With a 1024-frame
+minimum (21.3 ms) the sound leaves one graph cycle after the mixer renders
+it whatever the stream asks for; getting under 25 ms end to end needs a
+quantum of 256 frames or less on the sink.
+
+Measured on the target machine at quantum 1024: cast recognised to first
+rendered onset frame 5 to 20 ms on a warm stream (a drawn gesture always
+warms it first), 36 ms when the stream has to be opened cold (only
+`spell-ctl cast` does that). `output_delay_ms` reads 0: the ALSA route does
+not report device delay. `tools/replay_gesture.sh` adds the graph quantum
+actually in force and the sink's ALSA headroom and reports the sum.
 
 ## spell-ctl
 
@@ -200,6 +215,7 @@ spell-ctl pause | resume      manual inhibitor
 spell-ctl watch [--pointer]   print IPC traffic
 spell-ctl replay [--seed N] [--variant 1..4] [--x PX --y PX] [--height PX]
                  [--aspect R] [--duration S] [--respect-windows] [--json]
+spell-ctl sweep [--from X --to X] [--duration S]
 spell-ctl cast [--x PX --y PX]
 spell-ctl reload-assets
 spell-ctl debug-overlay on|off
@@ -209,6 +225,12 @@ spell-ctl debug-overlay on|off
 follows the cast to `Decay` and prints the cast-relative event times (with
 `--json`, also the wall-clock time of the onset for lining up a recording).
 The same seed gives the same cast: same bounding box, confidence and origin.
+
+`sweep` is a QA aid: it moves the pointer in a straight horizontal line
+across the hero output (X as a fraction of its width, default 0.10 to 0.90
+in 3.2 s) with the trace bed held, so stereo pan and the bed's loop wrap
+can be recorded. It never casts, and prints the pan RTPC along the way and
+the number of loop wraps (`audio.bed_wraps` in status).
 
 ## spell-overlay
 
@@ -234,8 +256,11 @@ with a highlight shoulder and blue-noise dither.
 
 **Timeline.** Everything is a function of time since the `CastOnset`
 timestamp (`src/choreo.rs`), never of frame count: sigil burns in over
-0.00-0.20 s from the central crossing outwards, rift frames 0-47 play over
-0.20-1.00 s and 48-63 over 1.00-1.20 s, 180-320 shards (by `intensity`)
+0.00-0.20 s from the central crossing outwards, the rift flipbook runs
+0.20-1.20 s on a monotone cubic through frame 0 at 0.20 s, 29 at 0.85 s, 35
+at 1.00 s and 63 at 1.20 s (the Hero atlas keeps its luminous core to about
+frame 29, so the bright part spans the summon and the smoke-only tail is
+spent in the collapse), 180-320 shards (by `intensity`)
 are emitted over 0.20-0.50 s, the sigil erodes tips-first over
 0.90-1.20 s, and the stage is empty by 2.00 s. Sigil height is the gesture
 bounding-box height clamped to 420-760 px. `Cancel` fades everything in
@@ -254,7 +279,8 @@ that fails to load is rejected and the loaded one stays.
 **Telemetry.** `$XDG_RUNTIME_DIR/elemental-spells/overlay_telemetry.json`
 is rewritten on every sleep and on the `dump_telemetry` control command:
 GPU frame time percentiles from Vulkan timestamp queries, frame intervals,
-wake time and cast-onset-to-first-frame latency.
+wake time, and for the last cast its onset timestamp and the latency from
+there to the first frame and to the first frame that draws the rift.
 
 **Offscreen.** `spell-overlay --offscreen DIR [--size WxH] [--seed N]
 [--keys T,...] [--raw-video FILE]` renders one cast with no compositor at a

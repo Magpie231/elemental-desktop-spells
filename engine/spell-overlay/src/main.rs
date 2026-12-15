@@ -173,6 +173,8 @@ struct Running {
     spawned: u32,
     cancelled_ns: Option<u64>,
     first_frame_ms: Option<f32>,
+    /// Onset to the first frame that draws the rift (the tear).
+    first_tear_ms: Option<f32>,
 }
 
 /// What is playing, independent of where it is presented.
@@ -235,7 +237,7 @@ impl Stage {
     }
 
     fn start(&mut self, cast: Cast, t0_ns: u64) {
-        self.run = Some(Running { cast, t0_ns, spawned: 0, cancelled_ns: None, first_frame_ms: None });
+        self.run = Some(Running { cast, t0_ns, spawned: 0, cancelled_ns: None, first_frame_ms: None, first_tear_ms: None });
         self.preview_until_ns = 0;
     }
 
@@ -296,6 +298,9 @@ impl Stage {
             if r.first_frame_ms.is_none() {
                 r.first_frame_ms = Some((now.saturating_sub(r.t0_ns)) as f32 * 1e-6);
             }
+            if r.first_tear_ms.is_none() && p.rift.is_some() {
+                r.first_tear_ms = Some((now.saturating_sub(r.t0_ns)) as f32 * 1e-6);
+            }
             p.finished = t >= choreo::T_END || fade <= 0.0;
         } else if now < self.preview_until_ns && now - self.last_wisp_ns >= 16_000_000 {
             // TracePreview: faint shard wisps trailing the cursor.
@@ -348,6 +353,10 @@ struct Stats {
     last_first_frame_ms: Option<f32>,
     last_wake_ms: Option<f32>,
     last_swapchain: Option<Value>,
+    last_first_tear_ms: Option<f32>,
+    last_cast_onset_ns: Option<u64>,
+    /// When the layer surface and swapchain last came into being.
+    last_wake_ns: Option<u64>,
 }
 
 fn percentile(v: &[f32], p: f32) -> Option<f32> {
@@ -399,6 +408,7 @@ impl App {
         self.last_frame_ns = 0;
         self.stats.wakes += 1;
         self.stats.last_wake_ms = Some((now_ns() - t) as f32 * 1e-6);
+        self.stats.last_wake_ns = Some(now_ns());
         self.send(json!({"cmd": "subscribe", "pointer": true}));
         Ok(())
     }
@@ -430,7 +440,10 @@ impl App {
             "sleeps": s.sleeps,
             "casts": s.casts,
             "last_wake_ms": s.last_wake_ms,
+            "last_wake_ns": s.last_wake_ns,
             "last_cast_onset_to_first_frame_ms": s.last_first_frame_ms,
+            "last_cast_onset_to_first_tear_frame_ms": s.last_first_tear_ms,
+            "last_cast_onset_ns": s.last_cast_onset_ns,
         });
         let path = sock::runtime_dir().join("overlay_telemetry.json");
         let _ = std::fs::write(path, serde_json::to_string_pretty(&out).unwrap());
@@ -514,6 +527,12 @@ impl App {
         let p = self.stage.plan(now, self.renderer.assets.rift.frame_count);
         if let Some(ms) = self.stage.run.as_ref().and_then(|r| r.first_frame_ms) {
             self.stats.last_first_frame_ms = Some(ms);
+        }
+        if let Some(r) = self.stage.run.as_ref() {
+            self.stats.last_cast_onset_ns = Some(r.t0_ns);
+            if r.first_tear_ms.is_some() {
+                self.stats.last_first_tear_ms = r.first_tear_ms;
+            }
         }
         let ok = self.renderer.frame(self.swap.as_ref().unwrap(), &p.desc(dt, self.rects_dirty.then_some(&self.rects[..])))?;
         self.rects_dirty = false;
