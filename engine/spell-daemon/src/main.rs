@@ -1,0 +1,854 @@
+//! spell-daemon: pointer ingestion, gesture recognition, fullscreen
+//! inhibitor, KWin bridge and cast choreography.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use spell_daemon::bridge::{Bridge, BridgeEvt};
+use spell_daemon::fusion::Fusion;
+use spell_daemon::gesture::{self, Cast, Outcome, Recognizer, MODE_BARE, MODE_CHORD, P2};
+use spell_daemon::inhibitor::{self, ProcInfo};
+use spell_daemon::input::{self, InputCtl, RawMotion};
+use spell_daemon::kinematics::Kinematics;
+use spell_daemon::sfx::Sfx;
+use spell_daemon::timeline::{self, Running, Step};
+use spell_daemon::world::World;
+use spell_daemon::{server, Evt};
+use spell_ipc::sock::{self, Conn, Listener};
+use spell_ipc::{buttons, ctx, fnv1a64, now_ns, phase, InhibitorStatePayload, Msg, PointerSamplePayload, SpellEventPayload};
+
+/// Pointer samples go out at most this often (1000 Hz); faster devices are coalesced.
+const MIN_SAMPLE_NS: u64 = 900_000;
+/// No device report for this long means the pointer is at rest.
+const REST_NS: u64 = 20_000_000;
+const INHIBITED_POLL: Duration = Duration::from_millis(500);
+const IDLE_WAKE: Duration = Duration::from_secs(5);
+
+struct Args {
+    hero: String,
+    chord: u32,
+    spawn: Option<Vec<String>>,
+    bridge: bool,
+    audio: bool,
+    assets: PathBuf,
+}
+
+fn usage() -> ! {
+    eprintln!(
+        "spell-daemon [options]\n\
+         \x20 --hero NAME        hero output (default DP-1)\n\
+         \x20 --chord side|rmb|none  drag-chord button (default side = BTN_SIDE)\n\
+         \x20 --summon-cmd CMD   command spawned on cast (default: konsole)\n\
+         \x20 --no-spawn         do not spawn anything on cast\n\
+         \x20 --no-bridge        do not load the KWin bridge script (replay-only testing)\n\
+         \x20 --no-audio         do not open an audio stream\n\
+         \x20 --assets DIR       spell assets directory (default: $SPELL_ASSETS or ./assets)\n\
+         \x20 --status           print the running daemon's status and exit"
+    );
+    std::process::exit(2)
+}
+
+fn parse_args() -> Args {
+    let mut a = Args {
+        hero: "DP-1".into(),
+        chord: buttons::SIDE_BACK,
+        spawn: Some(vec!["konsole".into()]),
+        bridge: true,
+        audio: true,
+        assets: std::env::var_os("SPELL_ASSETS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("assets")),
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut val = || it.next().unwrap_or_else(|| usage());
+        match arg.as_str() {
+            "--hero" => a.hero = val(),
+            "--chord" => {
+                a.chord = match val().as_str() {
+                    "side" => buttons::SIDE_BACK,
+                    "rmb" => buttons::RMB,
+                    "none" => 0,
+                    _ => usage(),
+                }
+            }
+            "--summon-cmd" => a.spawn = Some(val().split_whitespace().map(String::from).collect()),
+            "--no-spawn" => a.spawn = None,
+            "--no-bridge" => a.bridge = false,
+            "--no-audio" => a.audio = false,
+            "--assets" => a.assets = PathBuf::from(val()),
+            "--status" => {
+                let code = std::process::Command::new(std::env::current_exe().unwrap().with_file_name("spell-ctl"))
+                    .arg("status")
+                    .status()
+                    .map(|s| s.code().unwrap_or(1))
+                    .unwrap_or(1);
+                std::process::exit(code);
+            }
+            _ => usage(),
+        }
+    }
+    a
+}
+
+struct ActiveCast {
+    id: u64,
+    run: Running,
+    seed: u32,
+    origin: (f32, f32),
+    bbox: (f32, f32),
+    intensity: f32,
+    confidence: f32,
+    rotation: f32,
+    target_hash: u64,
+}
+
+struct Replay {
+    seed: u32,
+    force_bare: bool,
+    last: Option<(f32, f32)>,
+}
+
+struct Core {
+    args: Args,
+    world: World,
+    fusion: Fusion,
+    kin: Kinematics,
+    recog: Recognizer,
+    input: Arc<InputCtl>,
+    bridge: Option<Bridge>,
+    sfx: Sfx,
+    clients: HashMap<u32, Conn>,
+    /// Clients that asked not to receive the pointer stream.
+    no_pointer: std::collections::HashSet<u32>,
+    seq: u32,
+    // pointer
+    buttons: u32,
+    pend: (f64, f64),
+    last_sample_ns: u64,
+    last_raw_ns: u64,
+    moving: bool,
+    last_pos_px: (f32, f32),
+    evdev_seen: bool,
+    replay: Option<Replay>,
+    // inhibitor
+    reason_flags: u32,
+    manual_pause: bool,
+    proc_cache: Option<(u32, ProcInfo)>,
+    inhibit_changes: u64,
+    // casts
+    cast: Option<ActiveCast>,
+    summon_target: u64,
+    next_cast_id: u64,
+    casts: u64,
+    last_cast: Value,
+    // stats
+    start_ns: u64,
+    rate_window: (u64, u32),
+    sample_rate_hz: u32,
+}
+
+impl Core {
+    fn inhibited(&self) -> bool {
+        self.reason_flags != 0
+    }
+
+    fn broadcast(&mut self, m: &Msg) {
+        let bytes = m.encode(self.seq);
+        self.seq = self.seq.wrapping_add(1);
+        let mut dead = Vec::new();
+        let is_pointer = matches!(m, Msg::Pointer(_));
+        for (id, c) in &self.clients {
+            if is_pointer && self.no_pointer.contains(id) {
+                continue;
+            }
+            match c.send_bytes(&bytes, true) {
+                Ok(()) => {}
+                // A full queue drops this datagram for that client only.
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => dead.push(*id),
+            }
+        }
+        for id in dead {
+            self.clients.remove(&id);
+        }
+    }
+
+    fn send_to(&mut self, id: u32, m: &Msg) {
+        let bytes = m.encode(self.seq);
+        self.seq = self.seq.wrapping_add(1);
+        if let Some(c) = self.clients.get(&id) {
+            let _ = c.send_bytes(&bytes, true);
+        }
+    }
+
+    fn inhibitor_msg(&self) -> Msg {
+        Msg::Inhibitor(InhibitorStatePayload {
+            timestamp_ns: now_ns(),
+            inhibited: self.inhibited() as u8,
+            reserved: [0; 3],
+            reason_flags: self.reason_flags,
+        })
+    }
+
+    fn windows_msg(&self) -> Msg {
+        Msg::Windows {
+            timestamp_ns: now_ns(),
+            rects: self.world.rects(self.summon_target),
+        }
+    }
+
+    // ---- pointer -------------------------------------------------------
+
+    fn on_raw(&mut self, m: RawMotion) {
+        if self.inhibited() || self.replay.is_some() {
+            return;
+        }
+        self.evdev_seen = true;
+        self.buttons = m.buttons;
+        let (mx, my) = self.fusion.on_rel(m.t_ns, m.dx, m.dy);
+        self.pend.0 += mx;
+        self.pend.1 += my;
+        self.last_raw_ns = m.t_ns;
+        if m.t_ns.saturating_sub(self.last_sample_ns) < MIN_SAMPLE_NS {
+            return;
+        }
+        if !self.fusion.is_init() {
+            // No absolute position until the first KWin anchor.
+            self.pend = (0.0, 0.0);
+            return;
+        }
+        let (gx, gy) = (self.fusion.x, self.fusion.y);
+        let (dx, dy) = std::mem::take(&mut self.pend);
+        self.sample(m.t_ns, gx, gy, dx, dy, None);
+    }
+
+    fn on_anchor(&mut self, x: f64, y: f64) {
+        if self.inhibited() || self.replay.is_some() {
+            return;
+        }
+        let t = now_ns();
+        let prev = (self.fusion.x, self.fusion.y);
+        let was_init = self.fusion.is_init();
+        self.fusion.on_anchor(t, x, y);
+        // Without readable evdev devices the anchors are the only pointer
+        // source: degraded to compositor rate, and buttons are unknown.
+        if !self.evdev_seen && was_init {
+            self.last_raw_ns = t;
+            self.sample(t, x, y, x - prev.0, y - prev.1, None);
+        }
+    }
+
+    /// One pointer sample through kinematics, IPC, audio and the recogniser.
+    /// `forced` carries replay context (seed, force-bare).
+    fn sample(&mut self, t_ns: u64, gx: f64, gy: f64, dx: f64, dy: f64, forced: Option<bool>) {
+        let scale = self.world.hero().map(|h| h.scale).unwrap_or(1.0);
+        let d = self.kin.update(t_ns, dx * scale, dy * scale);
+        let (x, y) = self.world.to_hero_px(gx, gy);
+        let output = self.world.output_at(gx, gy);
+        let bare = forced.unwrap_or(false) || self.world.over_bare_desktop(gx, gy);
+        let chord = self.args.chord != 0 && self.buttons & self.args.chord != 0 && self.buttons & buttons::LMB == 0;
+        let mut flags = 0;
+        if bare {
+            flags |= ctx::OVER_BARE_DESKTOP;
+        }
+        if chord {
+            flags |= ctx::CHORD_ACTIVE;
+        }
+        if forced.is_some() {
+            flags |= ctx::REPLAY_SYNTHETIC;
+        }
+        self.last_sample_ns = t_ns;
+        self.moving = true;
+        self.last_pos_px = (x, y);
+        self.count_sample(t_ns);
+        let p = PointerSamplePayload {
+            timestamp_ns: t_ns,
+            x_px: x,
+            y_px: y,
+            vx_px_s: d.vx,
+            vy_px_s: d.vy,
+            ax_px_s2: d.ax,
+            ay_px_s2: d.ay,
+            jerk_px_s3: d.jerk,
+            curl_rad_s: d.curl,
+            buttons_mask: self.buttons,
+            context_flags: flags,
+            output_id: output,
+            ..Default::default()
+        };
+        self.broadcast(&Msg::Pointer(p));
+        let mode = if output != 0 {
+            0
+        } else if chord {
+            MODE_CHORD
+        } else if bare && self.buttons == 0 {
+            MODE_BARE
+        } else {
+            0
+        };
+        let width = self.world.hero_size_px().0;
+        self.sfx.pointer(d.speed(), d.jerk, (x / width).clamp(0.0, 1.0), mode != 0);
+
+        match self.recog.push(t_ns as f64 * 1e-9, x, y, mode) {
+            Some(Outcome::Preview { at, confidence, .. }) => self.on_preview(t_ns, at, confidence),
+            Some(Outcome::Cast(c)) => self.on_cast(t_ns, c),
+            None => {}
+        }
+    }
+
+    fn count_sample(&mut self, t_ns: u64) {
+        if t_ns.saturating_sub(self.rate_window.0) >= 1_000_000_000 {
+            self.sample_rate_hz = self.rate_window.1;
+            self.rate_window = (t_ns, 0);
+        }
+        self.rate_window.1 += 1;
+    }
+
+    fn rest_check(&mut self, now: u64) {
+        if self.moving && now.saturating_sub(self.last_raw_ns.max(self.last_sample_ns)) >= REST_NS && self.replay.is_none() {
+            self.moving = false;
+            self.pend = (0.0, 0.0);
+            self.kin.rest();
+            // One closing sample so consumers see the velocity return to zero.
+            let p = PointerSamplePayload {
+                timestamp_ns: now,
+                x_px: self.last_pos_px.0,
+                y_px: self.last_pos_px.1,
+                buttons_mask: self.buttons,
+                ..Default::default()
+            };
+            self.broadcast(&Msg::Pointer(p));
+            let width = self.world.hero_size_px().0;
+            self.sfx.pointer(0.0, 0.0, (self.last_pos_px.0 / width).clamp(0.0, 1.0), false);
+        }
+    }
+
+    // ---- spell ---------------------------------------------------------
+
+    fn event(&self, c: &ActiveCast, step: &Step, ts: u64, index: u64) -> SpellEventPayload {
+        SpellEventPayload {
+            // Events of one cast share the upper bits; the low byte is the step.
+            event_id: (c.id << 8) | index,
+            timestamp_ns: ts,
+            target_window_hash: c.target_hash,
+            spell_id: spell_ipc::SPELL_KONSOLE_SUMMON,
+            phase: step.phase,
+            output_id: 0,
+            seed: c.seed,
+            origin_x_px: c.origin.0,
+            origin_y_px: c.origin.1,
+            bbox_w_px: c.bbox.0,
+            bbox_h_px: c.bbox.1,
+            intensity: c.intensity,
+            duration_sec: step.duration,
+            param0: c.confidence,
+            param1: c.rotation,
+        }
+    }
+
+    fn on_preview(&mut self, t_ns: u64, at: P2, confidence: f32) {
+        if self.cast.is_some() || self.inhibited() {
+            return;
+        }
+        let e = SpellEventPayload {
+            event_id: self.next_cast_id << 8,
+            timestamp_ns: t_ns,
+            spell_id: spell_ipc::SPELL_KONSOLE_SUMMON,
+            phase: phase::TRACE_PREVIEW,
+            seed: self.replay.as_ref().map(|r| r.seed).unwrap_or(0),
+            origin_x_px: at.x,
+            origin_y_px: at.y,
+            intensity: 0.25,
+            duration_sec: 0.0,
+            param0: confidence,
+            ..Default::default()
+        };
+        self.sfx.preview();
+        self.broadcast(&Msg::Event(e));
+    }
+
+    fn on_cast(&mut self, t_ns: u64, c: Cast) {
+        if self.inhibited() {
+            return;
+        }
+        // SPEC section 3: the sigil is drawn at the gesture height, 420..760 px.
+        let sigil_h = c.bbox_h.clamp(420.0, 760.0);
+        let origin = self.world.clamp_origin(c.origin.x, c.origin.y, sigil_h * 0.5);
+        let id = self.next_cast_id;
+        self.next_cast_id += 1;
+        let seed = match &self.replay {
+            Some(r) => r.seed,
+            None => (fnv1a64(&format!("{t_ns}:{id}")) & 0xffff_ffff) as u32,
+        };
+        let intensity = (c.mean_speed / 1600.0).clamp(0.0, 2.0);
+        let width = self.world.hero_size_px().0;
+        // Audio first: it has the tightest budget (25 ms to onset).
+        self.sfx.cast((origin.0 / width).clamp(0.0, 1.0), seed, intensity);
+        self.cast = Some(ActiveCast {
+            id,
+            run: Running::new(t_ns),
+            seed,
+            origin,
+            bbox: (c.bbox_w, c.bbox_h),
+            intensity,
+            confidence: c.confidence,
+            rotation: c.rotation,
+            target_hash: 0,
+        });
+        self.summon_target = 0;
+        self.casts += 1;
+        self.advance_cast(t_ns);
+
+        let armed = self.bridge.as_ref().is_some_and(|b| {
+            b.arm_next_window_summon(
+                "org.kde.konsole",
+                timeline::SUMMON_EFFECT,
+                origin.0 as f64,
+                origin.1 as f64,
+                timeline::SUMMON_DURATION,
+                timeline::SUMMON_TTL,
+                seed,
+            )
+        });
+        let mut spawned = false;
+        if let Some(cmd) = &self.args.spawn {
+            match std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).spawn() {
+                Ok(mut child) => {
+                    spawned = true;
+                    // Reap it whenever it exits.
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                Err(e) => eprintln!("spell-daemon: cannot spawn {}: {e}", cmd[0]),
+            }
+        }
+        self.last_cast = json!({
+            "id": id, "t_ns": t_ns, "seed": seed, "origin_px": [origin.0, origin.1],
+            "bbox_px": [c.bbox_w, c.bbox_h], "confidence": c.confidence, "rotation_rad": c.rotation,
+            "mean_speed_px_s": c.mean_speed, "stroke_sec": c.duration, "template": c.template,
+            "mode": if c.mode == MODE_CHORD { "chord" } else { "bare_desktop" },
+            "replay": self.replay.is_some(), "kwin_armed": armed, "spawned": spawned,
+        });
+        eprintln!("spell-daemon: cast {}", self.last_cast);
+    }
+
+    /// Send every timeline step that is due.
+    fn advance_cast(&mut self, now: u64) {
+        let Some(mut c) = self.cast.take() else { return };
+        for step in c.run.poll(now) {
+            let idx = timeline::KONSOLE_SUMMON.iter().position(|s| s.phase == step.phase).unwrap_or(0) as u64 + 1;
+            let ts = c.run.t0_ns + (step.at * 1e9) as u64;
+            let e = self.event(&c, &step, ts, idx);
+            self.broadcast(&Msg::Event(e));
+        }
+        if c.run.finished_at(now) {
+            if self.summon_target != 0 {
+                self.summon_target = 0;
+                let m = self.windows_msg();
+                self.broadcast(&m);
+            }
+        } else {
+            self.cast = Some(c);
+        }
+    }
+
+    fn cancel_cast(&mut self) {
+        if let Some(c) = self.cast.take() {
+            let step = Step {
+                at: 0.0,
+                phase: phase::CANCEL,
+                duration: 0.0,
+            };
+            let e = self.event(&c, &step, now_ns(), 0xff);
+            self.broadcast(&Msg::Event(e));
+            self.sfx.cancel();
+            self.summon_target = 0;
+        }
+    }
+
+    fn on_summon(&mut self, uuid: &str, completed: bool) {
+        let Some(mut c) = self.cast.take() else { return };
+        let hash = fnv1a64(uuid);
+        if completed {
+            if let Some(step) = c.run.impact_now() {
+                let e = self.event(&c, &step, now_ns(), 4);
+                self.broadcast(&Msg::Event(e));
+            }
+            self.summon_target = 0;
+        } else {
+            c.target_hash = hash;
+            self.summon_target = hash;
+        }
+        self.cast = Some(c);
+        let m = self.windows_msg();
+        self.broadcast(&m);
+    }
+
+    // ---- inhibitor -----------------------------------------------------
+
+    fn recompute_inhibit(&mut self, refresh_proc: bool) {
+        if refresh_proc {
+            self.proc_cache = None;
+        }
+        let cache = std::cell::Cell::new(self.proc_cache);
+        let flags = inhibitor::evaluate(
+            &self.world,
+            |pid| match cache.get() {
+                Some((p, info)) if p == pid => info,
+                _ => {
+                    let info = inhibitor::proc_info(pid);
+                    cache.set(Some((pid, info)));
+                    info
+                }
+            },
+            self.manual_pause,
+        );
+        self.proc_cache = cache.get();
+        if flags == self.reason_flags {
+            return;
+        }
+        let was = self.inhibited();
+        self.reason_flags = flags;
+        let now_inhibited = self.inhibited();
+        if was != now_inhibited {
+            self.inhibit_changes += 1;
+            if now_inhibited {
+                self.cancel_cast();
+                self.recog.reset();
+                self.kin.rest();
+                self.moving = false;
+            }
+            self.sfx.set_inhibited(now_inhibited);
+            self.input.set_paused(now_inhibited);
+            if let Some(b) = &self.bridge {
+                b.cursor_wanted.store(!now_inhibited, Ordering::Relaxed);
+            }
+            eprintln!(
+                "spell-daemon: {} ({})",
+                if now_inhibited { "inhibited" } else { "active" },
+                spell_ipc::inhibit::describe(flags)
+            );
+        }
+        let m = self.inhibitor_msg();
+        self.broadcast(&m);
+    }
+
+    // ---- clients -------------------------------------------------------
+
+    fn status(&self) -> Value {
+        let cpu = std::fs::read_to_string("/proc/self/stat")
+            .ok()
+            .and_then(|s| {
+                let rest = s.rsplit_once(") ")?.1.to_string();
+                let f: Vec<&str> = rest.split_whitespace().collect();
+                let ticks = f.get(11)?.parse::<f64>().ok()? + f.get(12)?.parse::<f64>().ok()?;
+                Some(ticks / unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64)
+            })
+            .unwrap_or(0.0);
+        let source = if self.replay.is_some() {
+            "replay"
+        } else if self.evdev_seen || self.input.devices.load(Ordering::Relaxed) > 0 {
+            "evdev"
+        } else if self.world.connected {
+            "kwin_cursor_fallback"
+        } else {
+            "none"
+        };
+        let area = self.world.workarea_px();
+        json!({
+            "status": "ok",
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol_version": spell_ipc::VERSION,
+            "uptime_sec": (now_ns() - self.start_ns) as f64 * 1e-9,
+            "cpu_sec": cpu,
+            "inhibited": self.inhibited(),
+            "reason_flags": self.reason_flags,
+            "reasons": spell_ipc::inhibit::describe(self.reason_flags),
+            "inhibit_transitions": self.inhibit_changes,
+            "poll": if self.inhibited() { "2 Hz" } else { "event-driven" },
+            "pointer": {
+                "source": source,
+                "evdev_devices": self.input.devices.load(Ordering::Relaxed),
+                "evdev_permission_denied": self.input.denied.load(Ordering::Relaxed),
+                "sample_rate_hz": if self.moving { self.sample_rate_hz } else { 0 },
+                "counts_to_px_gain": self.fusion.gain,
+                "position_px": [self.last_pos_px.0, self.last_pos_px.1],
+                "chord_button_mask": self.args.chord,
+            },
+            "kwin": {
+                "bridge_connected": self.world.connected,
+                "hero": self.world.hero().map(|h| json!({"name": h.name, "w": h.w * h.scale, "h": h.h * h.scale, "scale": h.scale})),
+                "workarea_px": [area.0, area.1, area.2, area.3],
+                "windows": self.world.snap.wins.len(),
+                "active_class": self.world.active().map(|w| w.class.clone()),
+                "summon_effect_version": self.bridge.as_ref().and_then(|b| b.summon_version()),
+            },
+            "clients": self.clients.len(),
+            "casts": self.casts,
+            "cast_active": self.cast.is_some(),
+            "cooldown": self.recog.in_cooldown(now_ns() as f64 * 1e-9),
+            "last_cast": self.last_cast,
+            "audio": self.sfx.status(),
+        })
+    }
+
+    fn on_control(&mut self, id: u32, text: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
+        let reply = |ok: bool, cmd: &str| Msg::Control(json!({ "reply": cmd, "ok": ok }).to_string());
+        match v["cmd"].as_str().unwrap_or("") {
+            "status" => {
+                let s = Msg::Control(self.status().to_string());
+                self.send_to(id, &s);
+            }
+            "subscribe" => {
+                if v["pointer"] == false {
+                    self.no_pointer.insert(id);
+                } else {
+                    self.no_pointer.remove(&id);
+                }
+                self.send_to(id, &reply(true, "subscribe"));
+            }
+            "pause" | "resume" => {
+                self.manual_pause = v["cmd"] == "pause";
+                self.recompute_inhibit(false);
+                self.send_to(id, &reply(true, "pause"));
+            }
+            "inject_replay_start" => {
+                let ok = !self.inhibited();
+                if ok {
+                    self.kin = Kinematics::new();
+                    self.recog.reset();
+                    self.buttons = 0;
+                    self.replay = Some(Replay {
+                        seed: v["seed"].as_u64().unwrap_or(0) as u32,
+                        force_bare: v["force_bare"].as_bool().unwrap_or(true),
+                        last: None,
+                    });
+                }
+                self.send_to(id, &reply(ok, "inject_replay_start"));
+            }
+            "inject_replay_stop" => {
+                self.replay = None;
+                self.kin = Kinematics::new();
+                self.recog.reset();
+                self.moving = false;
+                self.send_to(id, &reply(true, "inject_replay_stop"));
+            }
+            // Debug aid for overlay work: run the spell without drawing it.
+            "cast" => {
+                let (w, h) = self.world.hero_size_px();
+                let x = v["x"].as_f64().map(|x| x as f32).unwrap_or(w * 0.5);
+                let y = v["y"].as_f64().map(|y| y as f32).unwrap_or(h * 0.5);
+                let ok = !self.inhibited() && self.cast.is_none();
+                if ok {
+                    let c = Cast {
+                        t: 0.0,
+                        origin: P2 { x, y },
+                        bbox_w: 280.0,
+                        bbox_h: 560.0,
+                        confidence: 1.0,
+                        rotation: 0.0,
+                        mean_speed: 1600.0,
+                        duration: 0.9,
+                        template: 1,
+                        mode: gesture::MODE_BARE,
+                    };
+                    self.on_cast(now_ns(), c);
+                }
+                self.send_to(id, &reply(ok, "cast"));
+            }
+            "reload_assets" => {
+                self.sfx.reload();
+                self.broadcast(&Msg::Control(text.to_string()));
+            }
+            // Anything else (set_debug_overlay, ...) is for the overlay.
+            _ => self.broadcast(&Msg::Control(text.to_string())),
+        }
+    }
+
+    fn on_replay_sample(&mut self, p: PointerSamplePayload) {
+        let Some(r) = self.replay.as_mut() else { return };
+        if p.context_flags & ctx::REPLAY_SYNTHETIC == 0 {
+            return;
+        }
+        let last = r.last.replace((p.x_px, p.y_px)).unwrap_or((p.x_px, p.y_px));
+        let force = r.force_bare;
+        self.buttons = p.buttons_mask;
+        let scale = self.world.hero().map(|h| h.scale).unwrap_or(1.0);
+        let (gx, gy) = self.world.from_hero_px(p.x_px, p.y_px);
+        let (dx, dy) = ((p.x_px - last.0) as f64 / scale, (p.y_px - last.1) as f64 / scale);
+        self.last_raw_ns = p.timestamp_ns;
+        self.sample(p.timestamp_ns, gx, gy, dx, dy, Some(force));
+    }
+
+    fn handle(&mut self, e: Evt) -> bool {
+        match e {
+            Evt::Raw(m) => self.on_raw(m),
+            Evt::Bridge(BridgeEvt::Cursor(x, y)) => self.on_anchor(x, y),
+            Evt::Bridge(BridgeEvt::Windows(json)) => match self.world.update(&json) {
+                Ok(()) => {
+                    if let Some(b) = self.world.bounds() {
+                        self.fusion.set_bounds(b);
+                    }
+                    let m = self.windows_msg();
+                    self.broadcast(&m);
+                    self.recompute_inhibit(false);
+                }
+                Err(e) => eprintln!("spell-daemon: bad bridge snapshot: {e}"),
+            },
+            Evt::Bridge(BridgeEvt::SummonStarted(u)) => self.on_summon(&u, false),
+            Evt::Bridge(BridgeEvt::SummonCompleted(u)) => self.on_summon(&u, true),
+            Evt::NewClient(id, conn) => {
+                self.clients.insert(id, conn);
+                // A new client starts from the current state.
+                let (i, w) = (self.inhibitor_msg(), self.windows_msg());
+                self.send_to(id, &i);
+                self.send_to(id, &w);
+            }
+            Evt::Client(id, Msg::Control(text)) => self.on_control(id, &text),
+            Evt::Client(_, Msg::Pointer(p)) => self.on_replay_sample(p),
+            Evt::Client(..) => {}
+            Evt::ClientGone(id) => {
+                self.clients.remove(&id);
+                self.no_pointer.remove(&id);
+            }
+            Evt::Quit => return false,
+        }
+        true
+    }
+
+    fn next_wait(&self, now: u64) -> Duration {
+        let mut wait = if self.inhibited() { INHIBITED_POLL } else { IDLE_WAKE };
+        let mut until = |deadline: u64| wait = wait.min(Duration::from_nanos(deadline.saturating_sub(now)));
+        if let Some(d) = self.cast.as_ref().and_then(|c| c.run.next_deadline_ns()) {
+            until(d);
+        }
+        if self.moving && self.replay.is_none() {
+            until(self.last_raw_ns.max(self.last_sample_ns) + REST_NS);
+        }
+        wait
+    }
+}
+
+fn main() {
+    let args = parse_args();
+
+    // Take SIGINT/SIGTERM on a dedicated thread so shutdown unloads the KWin script.
+    let (tx, rx) = mpsc::channel::<Evt>();
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut sig = 0;
+            libc::sigwait(&set, &mut sig);
+            let _ = tx.send(Evt::Quit);
+        });
+    }
+
+    let path = sock::socket_path();
+    let listener = match Listener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("spell-daemon: cannot bind {}: {e}", path.display());
+            std::process::exit(1);
+        }
+    };
+    {
+        let tx = tx.clone();
+        std::thread::Builder::new()
+            .name("ipc-accept".into())
+            .spawn(move || server::run(listener, tx))
+            .unwrap();
+    }
+
+    let input = InputCtl::new();
+    {
+        let (ctl, tx) = (input.clone(), tx.clone());
+        std::thread::Builder::new().name("evdev".into()).spawn(move || input::run(ctl, tx)).unwrap();
+    }
+
+    let mut bridge = None;
+    if args.bridge {
+        match Bridge::connect(tx.clone()) {
+            Ok(mut b) => {
+                if let Err(e) = b.load_script(&args.hero) {
+                    eprintln!("spell-daemon: {e}");
+                }
+                bridge = Some(b);
+            }
+            Err(e) => eprintln!("spell-daemon: session bus unavailable ({e}); no window data, no summon hook"),
+        }
+    }
+    drop(tx);
+
+    let sfx = Sfx::new(&args.assets, args.audio);
+    let mut core = Core {
+        world: World::new(&args.hero),
+        fusion: Fusion::default(),
+        kin: Kinematics::new(),
+        recog: Recognizer::new(gesture::Config::default()),
+        input,
+        bridge,
+        sfx,
+        clients: HashMap::new(),
+        no_pointer: Default::default(),
+        seq: 0,
+        buttons: 0,
+        pend: (0.0, 0.0),
+        last_sample_ns: 0,
+        last_raw_ns: 0,
+        moving: false,
+        last_pos_px: (0.0, 0.0),
+        evdev_seen: false,
+        replay: None,
+        reason_flags: 0,
+        manual_pause: false,
+        proc_cache: None,
+        inhibit_changes: 0,
+        cast: None,
+        summon_target: 0,
+        next_cast_id: 1,
+        casts: 0,
+        last_cast: Value::Null,
+        start_ns: now_ns(),
+        rate_window: (0, 0),
+        sample_rate_hz: 0,
+        args,
+    };
+    eprintln!("spell-daemon: listening on {}", path.display());
+
+    loop {
+        let wait = core.next_wait(now_ns());
+        match rx.recv_timeout(wait) {
+            Ok(e) => {
+                if !core.handle(e) {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if core.inhibited() {
+                    // The 2 Hz poll: has the game gone away without a window event?
+                    core.recompute_inhibit(true);
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        let now = now_ns();
+        core.rest_check(now);
+        core.advance_cast(now);
+    }
+    eprintln!("spell-daemon: shutting down");
+    // Dropping the bridge unloads the KWin script; dropping the listener
+    // (owned by its thread) is left to process exit, so remove the socket here.
+    drop(core);
+    let _ = std::fs::remove_file(&path);
+}

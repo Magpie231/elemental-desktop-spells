@@ -1,0 +1,7 @@
+# Lets the logged-in seat user read mouse event devices, which spell-daemon
+# needs for 1000 Hz pointer ingestion. Not needed if the user is already in
+# the group that owns the mouse node (ls -l /dev/input/event*).
+#
+#   sudo cp 70-elemental-spells-input.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"

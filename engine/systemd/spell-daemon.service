@@ -1,0 +1,16 @@
+[Unit]
+Description=Elemental Desktop Spells: gesture daemon
+Documentation=https://github.com/Magpie231/elemental-desktop-spells
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/spell-daemon --assets %h/.local/share/elemental-spells/assets
+Restart=on-failure
+RestartSec=2
+# The Konsole summoned by a cast must outlive a daemon restart.
+KillMode=process
+Slice=app.slice
+
+[Install]
+WantedBy=graphical-session.target

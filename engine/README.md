@@ -1,0 +1,206 @@
+# engine/
+
+Runtime for Elemental Desktop Spells (owner: Fable 5.2). A Cargo workspace:
+
+| Crate | Path | What it is |
+| :--- | :--- | :--- |
+| `spell-ipc` | `spell-ipc/` | The frozen wire structs of PRODUCTION_BIBLE §5.1 and the `SOCK_SEQPACKET` transport. Sizes and field offsets are asserted at compile time. |
+| `spell-daemon` | `spell-daemon/` | Binaries `spell-daemon` and `spell-ctl`. |
+| `spell-audio` | `audio/` | Realtime stem mixer with live cursor-to-DSP modulation. |
+
+`spell-overlay` is not in the workspace yet.
+
+## Build, test, run
+
+```sh
+cd engine
+cargo test                 # 49 tests, no compositor or sound card needed
+cargo build --release
+target/release/spell-daemon --assets ../assets
+target/release/spell-ctl status
+engine/install.sh          # ~/.local/bin + a systemd user unit (not enabled)
+```
+
+Build needs only what is already on the target machine: `rustc`/`cargo`,
+`libasound2-dev`. Crates come from crates.io (`Cargo.lock` is committed).
+
+## spell-daemon
+
+One main loop fed by three threads over a channel; nothing polls while the
+desktop is idle.
+
+| Module | Role |
+| :--- | :--- |
+| `input.rs` | Reads every mouse event device with `CLOCK_MONOTONIC` timestamps. No grab: nothing is taken from the compositor. |
+| `fusion.rs` | Absolute position at device rate: evdev counts integrated with an estimated counts-to-pixels gain, pulled towards the true cursor position KWin reports at up to 125 Hz. |
+| `kinematics.rs` | Velocity, acceleration, jerk, curl. Filter coefficients come from measured `dt`. |
+| `kwin/spell-bridge.js`, `bridge.rs` | A KWin script, loaded ad hoc at start and unloaded at exit, reports screens, work area, visible windows (stacking order) and the cursor to `org.elementalspells.Daemon` `/Bridge`. `bridge.rs` is also the client of the `KWinSummon1` contract. |
+| `world.rs` | Window rects, bare-desktop hit test, origin clamping. |
+| `inhibitor.rs` | Fullscreen 3D / game inhibitor rules. |
+| `gesture.rs` | Vertical-8 recogniser. |
+| `timeline.rs` | The cast phase schedule of SPEC §3. |
+| `server.rs` | Accepts clients on `$XDG_RUNTIME_DIR/elemental-spells/overlay.sock` (0600, directory 0700). |
+
+Options: `--hero NAME`, `--chord side|rmb|none`, `--summon-cmd CMD`,
+`--no-spawn`, `--no-bridge`, `--no-audio`, `--assets DIR`, `--status`.
+
+### Input permission
+
+The daemon needs read access to the mouse's `/dev/input/event*` node. On the
+target machine the DeathAdder node is owned by group `plugdev` (openrazer's
+udev rule) and the user is in it, so nothing is needed. Elsewhere, install
+`systemd/70-elemental-spells-input.rules`. Without access the daemon falls
+back to KWin's cursor reports: about 125 Hz, no button state, so the drag
+chord is unavailable. `spell-ctl status` shows which source is live.
+
+### Conventions the contracts leave open
+
+These are the choices made where the Bible and SPEC are silent. The overlay
+and the KWin effect are written against them.
+
+- **Hero space.** Every coordinate on the IPC, and `originX`/`originY` passed
+  to `ArmNextWindowSummon`, is in physical pixels with the origin at the
+  top-left of the hero output (Bible §3.2). `WindowRect`s on side outputs
+  keep their place in that frame, so they can be negative or exceed 3840,
+  and carry their own `output_id`.
+- **`output_id`** follows connector names (0 = hero, 1 = `DP-2`,
+  2 = `HDMI-A-1`, 3 = anything else). On the target machine the roles are
+  the reverse of Bible §1.2: `HDMI-A-1` is the landscape 1080p panel left of
+  `DP-1`, `DP-2` is the portrait panel on the right.
+- **`WindowRect.flags`.** `collider_enabled` is set for every listed window
+  (normal windows, dialogs, panels) except the window being summoned, which
+  carries `summon_target` instead so the rift does not deflect off the
+  window it is producing. Minimised windows and windows on other virtual
+  desktops are not listed. `z_order` is the index in KWin's stacking order.
+- **`event_id`** is `(cast number << 8) | step`, so all events of one cast
+  share their upper 56 bits. Steps: 0 TracePreview, 1 CastOnset,
+  2 PortalTear, 3 Sustain, 4 Impact, 5 Decay, 0xff Cancel.
+- **`timestamp_ns`** of a timeline event is its scheduled time (onset + offset),
+  not the time the datagram was sent.
+- **Phase schedule.** CastOnset 0.00 s, PortalTear 0.20 s, Sustain 0.50 s,
+  Impact 0.95 s (or earlier, the moment KWin emits `SummonCompleted`),
+  Decay 1.00 s. `duration_sec` is the length of the phase.
+- **`intensity`** is the stroke's mean speed / 1600 px/s, clamped to 0..2.
+  `param0` is recognition confidence, `param1` the tilt of the figure's long
+  axis from vertical in radians.
+- **Clients talk back** on the same socket with `ControlJson`:
+  `status`, `pause`, `resume`, `subscribe` (`{"pointer": false}` stops the
+  1000 Hz stream for that client), `inject_replay_start`/`_stop`, `cast`
+  (debug), `reload_assets`, `set_debug_overlay`. Unknown commands are
+  rebroadcast to all clients, which is how `reload_assets` and
+  `set_debug_overlay` reach the overlay.
+- **Replay.** Between `inject_replay_start` and `inject_replay_stop` a client
+  may send `PointerSamplePayload`s with `replay_synthetic` set; physical
+  input is ignored meanwhile. Only position, timestamp and buttons are
+  read: kinematics are recomputed by the daemon.
+
+### Gesture recogniser
+
+Freehand strokes have no button to mark their start, so on every new sample
+the recogniser looks backwards for a window of recent motion that ends where
+it began and passes the SPEC §2.1 gates in order: duration 0.22 to 1.80 s,
+height >= 160 px, aspect 1.30 to 3.30, closure within 22 % of the height,
+mean speed >= 250 px/s; then a genuine central crossing (y within 0.30 to
+0.70 of the box) that splits the stroke into one lobe above and one below;
+then the $P point-cloud match against the four stroke-direction templates
+(generated at the stroke's own aspect), confidence >= 0.82; then the 1.20 s
+cooldown.
+
+Three things here are mine rather than the SPEC's, each to cut false
+positives or to make "$P normalised score" concrete:
+
+- Confidence is `1 - d / 0.34`, where `d` is the $P greedy cloud distance per
+  unit weight, in units of the larger bounding-box side. On synthetic
+  strokes: exact curve 1.00, light hand wobble 0.93 to 0.98, 20 % lobe
+  mismatch plus 7° tilt 0.80 to 0.89.
+- Each lobe must cover at least 9 % of the bounding box and the smaller at
+  least a quarter of the larger; the stroke's path length must be within
+  0.75 to 1.30 of the ideal figure's; its turning direction may reverse at
+  most three times.
+- $P compares unordered point clouds, so the four direction templates score
+  alike; which direction was drawn is classified separately (start position
+  and first sideways excursion) and reported in the daemon log and status.
+
+Measured false-positive rate: at most one cast in 20 minutes of continuous
+random scribbling over bare desktop (`random_wandering_rarely_casts`).
+
+The drag chord is read, not grabbed: `BTN_SIDE` still reaches the
+application under the pointer as "Back". Intercepting it would need an
+exclusive grab plus a uinput re-emitter for every other event.
+
+### Inhibitor
+
+`reason_flags` bits and what sets them, always judged on the **active** window:
+
+| Bit | Set when |
+| :--- | :--- |
+| `kwin_fullscreen` | its `fullScreen` is true (plasmashell and our overlay excluded) |
+| `gamescope` | its class starts with `gamescope` |
+| `steam_app` | its class starts with `steam_app_`, or it is fullscreen / covers its output and its process has a non-zero `SteamAppId` |
+| `vulkan_direct` | borderless, covers its whole output without the fullscreen state, and its process environment marks a game (Steam, Wine/Proton, gamemode, MangoHud, Lutris, gamescope) |
+| `manual_pause` | `spell-ctl pause` |
+
+KWin does not tell clients whether a surface is on direct scanout, so
+`vulkan_direct` is a heuristic for the borderless-fullscreen case, not a
+reading of DRM state.
+
+On entry: `InhibitorStatePayload` is broadcast, a running cast is cancelled
+(phase `Cancel`), the evdev reader closes its devices and sleeps, the KWin
+script stops sending cursor reports, audio fades over 50 ms and the stream
+is corked. The main loop then wakes twice a second to re-check. Measured on
+the target machine while inhibited: 4 wake-ups in 2 s, no measurable CPU
+time over 5 s, zero audio callbacks.
+
+## spell-audio
+
+Bible §5.4 **option B**, with one deviation to flag: the DSP graph is written
+directly on `cpal` (ALSA, served by PipeWire through `pipewire-alsa`), not on
+`kira` or `fundsp`. Reason: every mapping in the contract needed
+per-sample control tied to the cast timeline in output frames, and the
+graph is small (one state-variable filter, linear-interpolated resampling,
+pan, a read-offset Haas delay). A native PipeWire client would need
+`libpipewire-0.3-dev`, which is not installed.
+
+- Stems and RTPC ranges come from `audio_manifest.json`; nothing is
+  synthesised. With no stems the engine is inert and says so in status.
+- One `cast` call schedules everything inside the mixer, counted in output
+  frames: onset (round-robin, ±5 % micro-pitch, ±8 ms release jitter, both
+  seeded by the cast seed) and sub on the same frame; accent at 0.18 s;
+  bed-to-tail equal-power crossfade 0.85 to 1.05 s; exact silence at 2.00 s.
+- Cursor speed drives bed pitch (-2 to +3 st), low-pass cutoff (400 Hz to
+  18 kHz, exponential) and the bed/accent balance. During a cast the rift's
+  own energy curve stands in for speed when the cursor rests, so the filter
+  is fully open through PortalTear and Sustain.
+- Cursor X drives pan (±0.75, equal power) and a far-ear Haas delay of up to
+  12 ms on onset, accent and bed. The sub bypasses pan, delay and pitch and
+  is bit-identical on both channels.
+- A jerk spike above 3e6 px/s³ fires the accent, scaled by speed and jerk,
+  no more often than every 150 ms, and only while a stroke is being traced
+  or a spell is running.
+- The stream is started when motion first becomes gesture-eligible, corked
+  after 3 silent seconds, and corked 80 ms after the inhibitor engages.
+
+Measured on the target machine (PipeWire quantum 1024 frames = 21.3 ms),
+cast command to first rendered onset frame: 1.5 ms after a drawn stroke
+(stream already warm), 15 ms on a warm stream mid-quantum, 36 ms when the
+stream has to be opened cold (only `spell-ctl cast` does that; a drawn
+gesture always warms it first). `output_delay_ms` reads 0: the ALSA route
+does not report device delay.
+
+## spell-ctl
+
+```
+spell-ctl status [--json]     daemon, pointer, inhibitor and audio state
+spell-ctl pause | resume      manual inhibitor
+spell-ctl watch [--pointer]   print IPC traffic
+spell-ctl replay [--seed N] [--variant 1..4] [--x PX --y PX] [--height PX]
+                 [--aspect R] [--duration S] [--respect-windows] [--json]
+spell-ctl cast [--x PX --y PX]
+spell-ctl reload-assets
+spell-ctl debug-overlay on|off
+```
+
+`replay` draws a seeded 1000 Hz vertical 8 centred on the hero output,
+follows the cast to `Decay` and prints the cast-relative event times (with
+`--json`, also the wall-clock time of the onset for lining up a recording).
+The same seed gives the same cast: same bounding box, confidence and origin.
