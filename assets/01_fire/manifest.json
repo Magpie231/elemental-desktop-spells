@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "spell_id": "01_fire",
-  "tier": "preview",
+  "tier": "hero",
   "seed": 4301,
   "color_space": "linear_rec709",
   "normal_y_convention": "opengl_y_up",
@@ -12,7 +12,7 @@
         "rows": 4,
         "cols": 4
       },
-      "tile_px": 128,
+      "tile_px": 256,
       "gutter_px": 4,
       "frame_count": 16,
       "native_fps": 30.0,
@@ -24,20 +24,20 @@
         "mv": "fire_embers_mv.ktx2"
       },
       "sha256": {
-        "fire_embers_rlt_a.ktx2": "aae3ef71cf660411edbcc3200ac5e0de7d05b103caafe981da34ec6534d9d2eb",
-        "fire_embers_bbf_e.ktx2": "8c60fde14b5579e44202d5857f644138ce17503cb878be610cd6719e9e84a6ad",
-        "fire_embers_emissive_hdr.ktx2": "2a61f226a24a4f05cc06700c35f94a9c4a8e99cdff160aa13d6756797ef593af",
-        "fire_embers_mv.ktx2": "8cf5981b1400f3419c4e420251e309bf7dc68d51fbda1900243066aea4e4922c"
+        "fire_embers_rlt_a.ktx2": "b1851f1d0f4ac46e2a4fe347b19d7d0a60556896e93556802b0e9d69cba8b4cb",
+        "fire_embers_bbf_e.ktx2": "e77576590610b1d9399187eb63d7c07acbf2d0b4aee501f68b82a36e4e66d2f4",
+        "fire_embers_emissive_hdr.ktx2": "d13731ff6d8da940b701699253685d57f5928b18dbb7a7b87415c2eeb2f859d4",
+        "fire_embers_mv.ktx2": "c5067fd01c2d97e4d72c408606640f6c45c04db4f36ccbd55950d9896da1277c"
       },
       "hdr_peak_radiance": 11.0,
-      "mv_max_displacement_px": 15.73046875
+      "mv_max_displacement_px": 28.811443328857422
     },
     "fire_burst": {
       "atlas_grid": {
         "rows": 8,
         "cols": 8
       },
-      "tile_px": 256,
+      "tile_px": 512,
       "gutter_px": 4,
       "frame_count": 64,
       "native_fps": 30.0,
@@ -49,24 +49,24 @@
         "mv": "fire_burst_mv.ktx2"
       },
       "sha256": {
-        "fire_burst_rlt_a.ktx2": "69975d8d4c82cee7ce3e126850f9ad5e6a087b538800feb4d21df38c7ed500b0",
-        "fire_burst_bbf_e.ktx2": "f9b5001a99804be721191c7ae5967a2113a30d7044a01176039e7b1879e3f365",
-        "fire_burst_emissive_hdr.ktx2": "e7eaf43fee1654e14af9bf5f143fb2f787d129561834ea5513f317b17afc03bc",
-        "fire_burst_mv.ktx2": "68d1d445aa1a7da1bb5ee8241c409ea95578f0874e1dcd73c6be7a210d8eaef5"
+        "fire_burst_rlt_a.ktx2": "7fcec8e219e9c3f17b88bce733159181ca2a78e8e298f2ae672ca29132be6c21",
+        "fire_burst_bbf_e.ktx2": "1741cb8234e5b5639deeb937f3f486c2bfb9e0d9d70c911c909b53e85f062292",
+        "fire_burst_emissive_hdr.ktx2": "92afd146d4c47d49ba06ae9ff74fff5b10e23d8718a4d0fb270709cb2721c63e",
+        "fire_burst_mv.ktx2": "5494fbadae3fdd726fd62893224a4d884f4e15534544d945af630ad2c2ea853d"
       },
       "temperature_kelvin_range": [
         800,
         6500
       ],
       "hdr_peak_radiance": 15.7,
-      "mv_max_displacement_px": 9.560890197753906
+      "mv_max_displacement_px": 22.61412811279297
     },
     "fire_plume": {
       "atlas_grid": {
         "rows": 8,
         "cols": 8
       },
-      "tile_px": 256,
+      "tile_px": 512,
       "gutter_px": 4,
       "frame_count": 64,
       "native_fps": 30.0,
@@ -78,17 +78,17 @@
         "mv": "fire_plume_mv.ktx2"
       },
       "sha256": {
-        "fire_plume_rlt_a.ktx2": "b29755a0b309dc6f305be772eba53436b5675362dd4aac400284d0015d257060",
-        "fire_plume_bbf_e.ktx2": "3a95f321920964ebaa3554c715c271d2552595e92c440afd7ed64e952b3e0285",
-        "fire_plume_emissive_hdr.ktx2": "72c24e01a778f850164346a10eb5123c320055d732d966894218cb9df4244be0",
-        "fire_plume_mv.ktx2": "c8015cacf5fe25e3edb2acb3b1bca496e3c2735db94366f517aedcf026bfb189"
+        "fire_plume_rlt_a.ktx2": "42f2b6949e42a5b5f1f6acdea4cc2651530920324f4526cad8919ecea42d3a27",
+        "fire_plume_bbf_e.ktx2": "12a9e40b1e65433ad276d75ef97e92d381502ee527aaba4a0aeaeb8edfc16894",
+        "fire_plume_emissive_hdr.ktx2": "ddeaa40e3d434211bebe3e29b2b78af80994ed6369d117aecd19cbe4b4d7874a",
+        "fire_plume_mv.ktx2": "411f963763f9a42c2825a84a9b5ef1e9e2da9630df761b8714278fb81853c818"
       },
       "temperature_kelvin_range": [
         800,
         6500
       ],
       "hdr_peak_radiance": 13.8,
-      "mv_max_displacement_px": 14.54033088684082
+      "mv_max_displacement_px": 25.317968368530273
     }
   },
   "audio_manifest": "audio/audio_manifest.json",
@@ -117,14 +117,14 @@
   "pbr_sets": {
     "heat_haze": {
       "resolution_px": [
-        512,
-        512
+        1024,
+        1024
       ],
       "files": {
         "normal": "heat_haze_normal.ktx2"
       },
       "sha256": {
-        "heat_haze_normal.ktx2": "94972add6d4ddc94b1c4274052e35208afdb078d1d408884f1c0d0237918d4ce"
+        "heat_haze_normal.ktx2": "a7c558510215559bd14e3ba852014d093a9515416e96bbe88e9bb7a2373d11c6"
       }
     }
   }

@@ -11,6 +11,10 @@ PEAK = {"fire_plume": 13.8, "fire_burst": 15.7, "fire_embers": 11.0}
 class FireLayers:
     def __init__(self, name, size):
         self.burst = name == "fire_burst"
+        # The finer grid resolves a thinner emitting shell. Keep a common
+        # ignition white point without adapting exposure from frame to frame.
+        self.hero = size == 504
+        self.burst_white = 2.88 if self.hero else 4.05
         self.lut = thermal_ramp()
         # The last four inner pixels remain clear even at bilinear boundaries.
         x = abs((np.arange(size, dtype="f") + 0.5) * 2 / size - 1)
@@ -19,13 +23,22 @@ class FireLayers:
 
     def compose(self, passes, frame):
         alpha, light, emission = plate(passes)
+        if self.burst and self.hero:
+            # One static crop on all camera passes, before flow estimation.
+            # The smaller Hero voxels resolve a more compact shock front.
+            def frame_pass(data):
+                return cv2.resize(
+                    data[36:-36, 36:-36], alpha.shape[::-1], interpolation=cv2.INTER_LINEAR
+                )
+
+            alpha, light, emission = map(frame_pass, (alpha, light, emission))
         t = frame - 1
         energy = emission[..., 0]
         # Cycles already integrates extinction. Add a short hot flash to the
         # burst at ignition, then let the same fuel cool into orange-red coals.
         if self.burst:
             flash = 1 - smooth((t - 4) / 15)
-            heat = (0.56 + 0.44 * flash) * (energy / 4.05) ** (2.85 - 1.10 * flash)
+            heat = (0.56 + 0.44 * flash) * (energy / self.burst_white) ** (2.85 - 1.10 * flash)
             fade = 1 - smooth((t - 30) / 33)
         else:
             heat = 0.60 * (energy / 4.47) ** 3.0

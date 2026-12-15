@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "spell_id": "01_fire",
-  "tier": "preview",
+  "tier": "hero",
   "seed": 4301,
   "sample_rate_hz": 48000,
   "bit_depth": 24,
@@ -93,16 +93,16 @@
       "channels": 1,
       "duration_sec": 0.35,
       "integrated_lufs": -14.0,
-      "true_peak_dbtp": -2.8,
-      "sha256": "6a88bef2135a1d9ad2a1d8c818efd6b30c3bc2bc0afba2cb75f9219046ca2433"
+      "true_peak_dbtp": -2.3,
+      "sha256": "75d8ccedd5d3fbf7e3a849c19ee5824a643f8becfc63bb3115ec953cb0f706b3"
     },
     "tail_decay": {
       "file": "tail_decay.wav",
       "channels": 2,
       "duration_sec": 1.4,
-      "integrated_lufs": -14.5,
-      "true_peak_dbtp": -1.3,
-      "sha256": "1b513016c36b04a29de327753cbc5390c390ad3ef01c2d4c69fd2ebd9e047604"
+      "integrated_lufs": -14.0,
+      "true_peak_dbtp": -2.7,
+      "sha256": "bfa5a8d059160b46d6b9ba1706ce4599ba4dbedd2ff7e6ea9d263031ed4af722"
     }
   }
 }
