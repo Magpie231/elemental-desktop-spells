@@ -14,8 +14,8 @@
 #
 # GPU work here and the asset bakes share one machine, so the whole run holds
 # /tmp/elemental-spells-gpu.lock (waiting up to --gpu-wait seconds, default
-# 3600, for whoever has it) and starts only once gpu_busy_percent is at or
-# below 5 %. --allow-busy-gpu runs anyway; the telemetry then fails that check.
+# 3600, for whoever has it) and starts only if no Blender process is running
+# outside it. --allow-busy-gpu runs anyway; the telemetry then fails that check.
 #
 # Capture backends:
 #   wf-recorder  records the hero output and the default sink. It needs
@@ -90,22 +90,16 @@ if ! flock -n 9; then
     flock -w "$gpu_wait" 9 || die "$gpu_lock was still held after ${gpu_wait}s"
 fi
 lock_waited=$(( $(date +%s) - lock_t0 ))
-# Quiet means: five consecutive one-per-200-ms readings at or below 5 %.
-gpu_idle_max=""
-for _ in $(seq 150); do
-    worst=0
-    for _ in 1 2 3 4 5; do
-        b=$(gpu_busy); b=${b:-0}
-        [ "$b" -gt "$worst" ] && worst=$b
-        sleep 0.2
-    done
-    if [ "$worst" -le 5 ]; then gpu_idle_max=$worst; break; fi
+# Preflight (Lead waiver, dispatch/STATUS.md): the lock is ours and no bake is
+# running. The desktop's own GPU load is recorded, not gated.
+blender_running=$(pgrep -c -x blender || true)
+[ "$blender_running" = 0 ] || [ "$allow_busy_gpu" = 1 ] || die "$blender_running Blender process(es) are running outside the GPU lock; wait for them or pass --allow-busy-gpu"
+gpu_idle_max=0
+for _ in 1 2 3 4 5; do
+    b=$(gpu_busy); b=${b:-0}
+    [ "$b" -gt "$gpu_idle_max" ] && gpu_idle_max=$b
+    sleep 0.2
 done
-if [ -z "$gpu_idle_max" ]; then
-    [ "$allow_busy_gpu" = 1 ] || die "the GPU did not go idle (gpu_busy_percent stayed above 5 %, last $worst %); close what is using it or pass --allow-busy-gpu"
-    echo "replay_gesture: GPU busy ($worst %), continuing because of --allow-busy-gpu" >&2
-    gpu_idle_max=$worst
-fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/replay_gesture.XXXXXX")
 started=()
 recorder=""
@@ -173,6 +167,8 @@ if [ "$capture" != offscreen ]; then
 fi
 
 mkdir -p "$out/keyframes"
+# tools/capture_composite.sh keeps its report in the same telemetry file: carry it over.
+python3 -c 'import json,sys; json.dump(json.load(open(sys.argv[1])).get("composite_capture"), open(sys.argv[2], "w"))' "$out/perf_telemetry.json" "$work/composite_prev.json" 2>/dev/null || echo null >"$work/composite_prev.json"
 rm -f "$out/capture.mp4" "$out/perf_telemetry.json" "$out"/keyframes/t_*.png
 
 # --- warm-up cast -------------------------------------------------------------
@@ -362,12 +358,48 @@ else
     mkdir -p "$work/offscreen"
     mkfifo "$work/video.fifo"
     read -r hw hh < <(python3 -c 'import json,sys; h=json.load(open(sys.argv[1]))["kwin"]["hero"]; print(int(h["w"]), int(h["h"]))' "$work/status_cast.json")
-    offset=$(python3 -c "print(max($onset - $rec_start, 0))")
+    # The video starts at CastOnset. The recorder only receives samples while
+    # the daemon's stream runs, so the recording has no usable wall-clock
+    # time base: anchor it on the cast's onset hit instead, which the mixer
+    # rendered last_onset_latency_ms after CastOnset.
     audio_in=()
     audio_map=()
-    if [ -s "$work/audio.wav" ]; then
-        audio_in=(-ss "$offset" -i "$work/audio.wav")
+    echo '{"aligned": false}' >"$work/audio_align.json"
+    if [ -s "$work/audio.wav" ] && python3 - "$work/audio.wav" "$work/audio_aligned.wav" "$work/status_cast.json" >"$work/audio_align.json" <<'ALIGN'
+import json, sys, wave
+import numpy as np
+src, dst, status = sys.argv[1:4]
+latency_ms = json.load(open(status))["audio"]["last_onset_latency_ms"]
+w = wave.open(src)
+rate, n = w.getframerate(), w.getnframes()
+pcm = np.frombuffer(w.readframes(n), dtype=np.int16).reshape(-1, 2)
+level = np.abs(pcm.astype(np.float32)).max(axis=1) / 32768.0
+peak = float(level.max()) if n else 0.0
+if peak < 0.01:
+    print(json.dumps({"aligned": False, "error": "the recording is silent"}))
+    sys.exit(1)
+# The onset hit is the first sample within 12 dB of the recording's peak;
+# walk back (at most 20 ms) to where it leaves the level of what came before.
+loud = int(np.argmax(level >= 0.25 * peak))
+before = level[max(loud - rate // 5, 0):max(loud - rate // 50, 1)]
+floor = max(float(before.max()) if len(before) else 0.0, 0.02 * peak)
+anchor = loud
+while anchor > 0 and loud - anchor < rate // 50 and level[anchor - 1] > floor:
+    anchor -= 1
+lead = int(round(latency_ms * rate / 1000.0))   # samples between CastOnset and the hit
+start = anchor - lead
+out = pcm[start:] if start >= 0 else np.concatenate([np.zeros((-start, 2), np.int16), pcm])
+with wave.open(dst, "w") as o:
+    o.setnchannels(2); o.setsampwidth(2); o.setframerate(rate); o.writeframes(out.tobytes())
+print(json.dumps({"aligned": True, "onset_hit_at_recording_s": round(anchor / rate, 4), "recording_s": round(n / rate, 3),
+                  "onset_latency_ms": latency_ms, "recording_peak_dbfs": round(20 * float(np.log10(peak)), 1),
+                  "aligned_audio_s": round(len(out) / rate, 3)}))
+ALIGN
+    then
+        audio_in=(-i "$work/audio_aligned.wav")
         audio_map=(-map 0:v -map 1:a -af apad -c:a aac -b:a 256k -shortest)
+    else
+        echo "replay_gesture: no usable audio recording; capture.mp4 will be silent" >&2
     fi
     ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba -s "${hw}x${hh}" -r 120 -i "$work/video.fifo" "${audio_in[@]}" \
         -c:v libx264 -preset medium -crf 15 -pix_fmt yuv420p "${audio_map[@]}" -movflags +faststart "$out/capture.mp4" 2>"$work/encoder.log" &
@@ -381,9 +413,9 @@ else
 fi
 
 # --- report ---------------------------------------------------------------------
-python3 - "$work" "$out" "$capture" "$seed" "$spell" "$cork_ms" "$refused" "$idle_cpu0" "$idle_cpu1" "$inh_cpu0" "$inh_cpu1" "$rec_start" "$gpu_idle_max" "$lock_waited" <<'PY'
+python3 - "$work" "$out" "$capture" "$seed" "$spell" "$cork_ms" "$refused" "$idle_cpu0" "$idle_cpu1" "$inh_cpu0" "$inh_cpu1" "$rec_start" "$gpu_idle_max" "$lock_waited" "$blender_running" <<'PY'
 import array, json, math, os, subprocess, sys, datetime, wave
-gpu_idle_max, lock_waited = sys.argv[13:15]
+gpu_idle_max, lock_waited, blender_running = sys.argv[13:16]
 
 work, out, capture, seed, spell, cork_ms, refused, idle0, idle1, inh0, inh1, rec_start = sys.argv[1:13]
 load = lambda name: json.load(open(os.path.join(work, name)))
@@ -479,6 +511,43 @@ inhibitor["pass"] = bool(
     inhibitor["inhibited"] and fade_ok and callbacks_frozen and inhibitor["audio_voices"] == 0
     and inhibitor["overlay_state"] == "asleep" and inh_cpu_ms <= 20.0 and inhibitor["replay_refused_while_inhibited"] and inhibitor["resumed"]
 )
+
+# --- audio of capture.mp4 ---------------------------------------------------------
+def muxed_audio():
+    """Decode capture.mp4 and check that the onset hit sits at CastOnset + the measured latency and that the tail is there."""
+    align = load("audio_align.json")
+    if capture == "wf-recorder":
+        return {"pass": True, "note": "desktop recording: audio and picture come from one recorder"}
+    if not align.get("aligned"):
+        return dict(align, **{"pass": False})
+    try:
+        raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", os.path.join(out, "capture.mp4"), "-vn", "-f", "s16le", "-ac", "2", "-ar", "48000", "-"],
+                             capture_output=True, check=True).stdout
+    except Exception as e:
+        return dict(align, **{"pass": False, "error": "cannot decode capture.mp4: %s" % e})
+    pcm = array.array("h", raw)
+    level = [max(abs(pcm[i]), abs(pcm[i + 1])) for i in range(0, len(pcm) - 1, 2)]
+    peak = max(level) if level else 0
+    if peak < 300:
+        return dict(align, **{"pass": False, "error": "capture.mp4 audio is silent"})
+    hit = next(i for i, v in enumerate(level) if v >= 0.25 * peak)
+    def dbfs(t0, t1):
+        seg = level[int(t0 * 48000):int(t1 * 48000)]
+        return round(20 * math.log10(max(max(seg) if seg else 0, 1) / 32768.0), 1)
+    r = dict(align)
+    r.update({
+        "method": "the recording of spell-daemon's stream is cut so that its onset hit lands onset_latency_ms after file time 0 (= CastOnset, the first video frame); "
+                  "verified by decoding capture.mp4",
+        "muxed_onset_hit_at_s": round(hit / 48000.0, 4),
+        "expected_onset_hit_at_s": round(align["onset_latency_ms"] / 1000.0, 4),
+        "muxed_peak_dbfs_by_window": {"0.0-0.3s": dbfs(0.0, 0.3), "0.9-1.1s": dbfs(0.9, 1.1), "1.5-1.9s": dbfs(1.5, 1.9), "2.05-2.3s": dbfs(2.05, 2.3)},
+    })
+    # AAC adds a little pre-echo and the decoder may shift by a frame: allow 25 ms.
+    w = r["muxed_peak_dbfs_by_window"]
+    r["pass"] = bool(abs(r["muxed_onset_hit_at_s"] - r["expected_onset_hit_at_s"]) <= 0.025 and w["0.9-1.1s"] > -50 and w["1.5-1.9s"] > -70 and w["2.05-2.3s"] < -60)
+    return r
+
+mux = muxed_audio()
 
 # --- pan / loop -----------------------------------------------------------------
 def pan_loop():
@@ -606,16 +675,17 @@ budgets = {
     "gpu_frame_p99_ms_max": 4.0,
     "idle_gpu_ms": 0.0,
     "gesture_to_audio_onset_ms_max": 25.0,
-    "audio_total_latency_ms_max": 25.0,
+    "requested_node_latency": "128/48000",
     "pan_left_right_db_min": 6.0,
-    "gpu_busy_percent_before_start_max": 5,
+    "gpu_preflight": "courtesy lock held and no Blender process running",
 }
 checks = {
-    "gpu_idle_before_start": int(gpu_idle_max) <= 5,
+    "gpu_preflight": int(blender_running) == 0,
     "gpu_frame_p99": gpu["p99"] is not None and gpu["p99"] <= 4.0,
     "idle_zero_frames": ov["state"] == "asleep" and idle_cpu_ms <= 20.0,
     "audio_onset_latency": 0.0 < latency <= 25.0,
-    "audio_total_latency": total_ms is not None and 0.0 < latency and total_ms <= 25.0,
+    "audio_latency_request": s_cast["audio"].get("requested_node_latency") == "128/48000",
+    "capture_audio_aligned": mux["pass"],
     "pan_and_loop": pan["pass"],
     "inhibitor_self_test": inhibitor["pass"],
     "replay_cast": bool(replay["cast"]),
@@ -628,7 +698,15 @@ report = {
     "gpu": ov["gpu"],
     "system_contention_before_cast": load("contention_before.json"),
     "gpu_courtesy_lock": {"file": "/tmp/elemental-spells-gpu.lock", "held_for_whole_run": True, "waited_s": int(lock_waited),
+                          "blender_processes_at_start": int(blender_running),
                           "gpu_busy_percent_max_over_1s_before_start": int(gpu_idle_max)},
+    "lead_waivers": {
+        "source": "dispatch/STATUS.md, Lead Stage 2 adjudication",
+        "audio": "the host pins clock.min-quantum = 1024, so the audio gate is gesture_to_audio_onset_ms <= 25 and requested_node_latency == 128/48000; "
+                 "estimated_total_latency_ms is reported but not gated",
+        "gpu": "the desktop session's own GPU load is not contention; the preflight gate is the courtesy lock held with no Blender process running; "
+               "gpu_busy_percent is reported but not gated",
+    },
     "hero_output": s_cast["kwin"]["hero"],
     "budgets": budgets,
     "checks": checks,
@@ -685,24 +763,21 @@ report = {
         "backend": capture,
         "file": "capture.mp4",
         "streams": probe(os.path.join(out, "capture.mp4")),
+        "audio_alignment": mux,
         "keyframes_s": [0.0, 0.2, 0.5, 1.0, 2.0],
         "note": (
             "Desktop recording of the hero output." if capture == "wf-recorder" else
             "Not a desktop recording: the compositor has no wlr-screencopy, so wf-recorder cannot run. The picture is the overlay alone, "
             "rendered offscreen over black through the SDR path at a fixed 120 Hz step for the same seed; windows, the Konsole summon and HDR "
-            "are not in it. The audio is what spell-daemon played during the live replay, recorded from its own PipeWire stream and aligned "
-            "to the cast onset by wall clock (within a few tens of ms)."
+            "are not in it. The audio is what spell-daemon played during the live replay, recorded from its own PipeWire stream and anchored "
+            "on its onset hit (see audio_alignment); what sounded before CastOnset is not in the file."
         ),
         "offscreen_render": off or None,
     },
 }
 # tools/capture_composite.sh keeps its report in the same file; carry it over.
-try:
-    previous = json.load(open(os.path.join(out, "perf_telemetry.json")))
-    if "composite_capture" in previous:
-        report["composite_capture"] = previous["composite_capture"]
-except Exception:
-    pass
+if load("composite_prev.json"):
+    report["composite_capture"] = load("composite_prev.json")
 json.dump(report, open(os.path.join(out, "perf_telemetry.json"), "w"), indent=2)
 print(json.dumps({"pass": report["pass"], "checks": checks, "gpu_frame_ms": gpu, "frame_interval_ms": ov["frame_interval_ms"], "gesture_to_audio_onset_ms": latency,
                   "pipewire_quantum_ms": quantum_ms, "estimated_total_latency_ms": total_ms,
