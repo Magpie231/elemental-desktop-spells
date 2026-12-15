@@ -52,7 +52,7 @@
 | `tools/` | **Fable 5.2** | `replay_gesture.sh` deterministic macro, `wf-recorder` capture, still scrubber |
 
 ### 2.1 Git & LFS Policy
-- Binary assets (`*.ktx2`, `*.exr`, `*.vdb`, `*.wav`, `*.mp4`) MUST be tracked via Git LFS (`.gitattributes`).
+- Binary assets (`*.ktx2`, `*.exr`, `*.vdb`, `*.wav`, `*.ir`, `*.mp4`) MUST be tracked via Git LFS (`.gitattributes`).
 - Raw intermediate `.vdb` or uncompacted multi-GB render caches stay outside git (`.gitignore` covers `blender_pipeline/cache/`, `work/`, `tmp/`). Committed masters under `assets/` are final runtime KTX2/WAV/JSON packages (plus compact reference EXRs/contact sheets under `qa/` where needed for audit).
 - Every vertical slice sprint develops on its feature branch (`feat/00-konsole-summon`, `feat/01-fire`, etc.) and merges to `main` only after passing both QA Gates.
 
@@ -171,30 +171,85 @@ Every spell asset folder MUST ship a valid `manifest.json` conforming to schema 
       "sha256": {}
     }
   },
-  "audio": {
-    "sample_rate_hz": 48000,
-    "bit_depth": 24,
-    "channels": 2,
-    "target_lufs": -14.0,
-    "true_peak_dbtp": -1.0,
-    "stems": {
-      "onset": { "file": "audio/onset.wav", "duration_sec": 0.45, "sha256": "<hex>" },
-      "loop_bed": { "file": "audio/loop_bed.wav", "duration_sec": 2.40, "seamless_loop": true, "sha256": "<hex>" },
-      "accent_whoosh": { "file": "audio/accent_whoosh.wav", "duration_sec": 0.35, "sha256": "<hex>" },
-      "tail_decay": { "file": "audio/tail_decay.wav", "duration_sec": 1.60, "sha256": "<hex>" }
-    }
-  }
+  "audio_manifest": "audio/audio_manifest.json"
 }
 ```
 
-### 4.5 Audio Pipeline Contract (`audio_pipeline/`)
-- **Format:** `48 kHz / 24-bit` stereo PCM WAV (`pcm_s24le`).
-- **Loudness Master:** `-14.0 LUFS` integrated (±1.0 LU), `-1.0 dBTP` true-peak ceiling via `ffmpeg loudnorm` / `sox` / Python `scipy` DSP.
-- **4 Mandatory Stems per Spell:**
-  1. `onset.wav` — crisp transient ignition / rift tear (`<= 5ms` leading silence before transient peak).
-  2. `loop_bed.wav` — mathematically seamless zero-crossing crossfaded sustain loop (zero click at wrap point).
-  3. `accent_whoosh.wav` — acceleration-spike whip/crack/flick layer.
-  4. `tail_decay.wav` — natural acoustic & sub-bass dissipation tail.
+### 4.5 AAA Audio Production & Mastering Standard (`audio_pipeline/`)
+
+Every spell follows the **AAA Studio 3-Stage Audio Pipeline**: (1) Isolated Dry Source Generation split by acoustic role + deterministic sub-bass synthesis, (2) Headless Studio Layering & Mastering (`Astra 6.3`), and (3) Real-Time 1000Hz Cursor-Driven DSP Modulation (`Fable 5.2`).
+
+#### Approved Model & Synthesis Stack (Split by Acoustic Role)
+| Stem / Role | Primary Model / Tool | Preview / Fallback | Rationale |
+| :--- | :--- | :--- | :--- |
+| **Picture-Locked Hero Foley** (discrete runes, portal rifts, window-summon impacts) | **HunyuanVideo-Foley** (open weights, local 20GB VRAM or cloud GPU) | **MMAudio** (~157M params, ~1s/clip) | Native `48kHz` audio VAE with Synchformer frame-level temporal alignment driven directly by Blender preview MP4s or `replay_gesture.sh` captures |
+| **Punchy One-Shot Transients** (ignitions, crackles, glass/ice fractures, whip cracks) | **ElevenLabs Sound Effects v2** (API) | **Stable Audio 3.0 `small-sfx`** | Cleanest high-frequency transient definition for short one-shots and round-robin impact variants |
+| **Long Elemental Sustain Beds** (fire roar, wind rush, water flow, arcane hum) | **Stable Audio 3.0** (`medium` GPU / `small-sfx` CPU, open weights) | `Stable Audio 3.0 small-sfx` (CPU-only) | Reproducible local/CI generation of long, non-repetitive elemental textures (2–6+ min) |
+| **Sub-Bass Weight (`20–80Hz`)** (portal drops, thunderous weight, physical impact) | **Pure Synthesis** (headless **SuperCollider**, **Faust**, or Python `scipy`/`numpy` DSP) | **None — AI sub-bass is banned** | Deterministic sine/triangle sweeps with controlled soft saturation hit with cinema-grade phase clarity |
+
+#### Headless Studio Mastering Toolchain & Chain
+- **Primary Stack:** **Spotify `pedalboard`** (Python C++ VST3/LV2 & studio DSP host) + **`SoX`** + **`FFmpeg`** (optional pro upgrade: headless **REAPER** `reaper -renderproject` + ReaScript for complex multi-bus VST3 chains).
+- **Mandatory 4-Step Mastering Chain:**
+  1. **Frequency Allocation (Zero Mud):** Apply a steep **`100 Hz` high-pass filter (`24 dB/oct`)** to all AI-generated mid/high stems so they never collide with the synthesized `sub_weight.wav` layer (`20–80 Hz`).
+  2. **Transient Shaping & Spatial Polish:** Sculpt attack/sustain per stem and apply studio convolution reverb IRs (`*.ir`, tracked in Git LFS) sparingly so dry stems remain responsive to real-time DSP modulation.
+  3. **Seamless Loop Engineering:** All `loop_bed.wav` stems use zero-crossing equal-power crossfading (`>= 250 ms` overlap) with verified zero-click wraparound.
+  4. **Broadcast / Game Loudness Normalization:** Master every deliverable stem to **EBU R128 `-14.0 LUFS` integrated (`±1.0 LU`)** and **`<= -1.0 dBTP` true peak** at **`48000 Hz / 24-bit` uncompressed PCM WAV (`pcm_s24le`)** — **mono** for positional one-shots (`onset_*.wav`, `accent_whoosh.wav`) and `sub_weight.wav`, **stereo** for wide beds/tails (`loop_bed.wav`, `tail_decay.wav`).
+
+#### Dual-Tier Reproducible Audio CLI Contract
+Every `audio_pipeline/build_<spell>_audio.py` script MUST accept `--tier preview|hero`, `--seed <int>`, and optional `--video-ref <mp4_path>` (for picture-locked foley):
+- `--tier=preview`: Fast local generation (`MMAudio` + `Stable Audio 3.0 small-sfx` + deterministic Python sub-bass synth + `pedalboard`/`SoX` master) so Fable can immediately wire up real stems and manifests.
+- `--tier=hero`: Full `48 kHz` `HunyuanVideo-Foley` (picture-locked to the hero Blender/replay MP4), `ElevenLabs v2` round-robin transients, `Stable Audio 3.0 medium` beds, and full `pedalboard`/REAPER mastering.
+
+#### Frozen Modular Stem Layout (`assets/<spell>/audio/`)
+```text
+assets/<spell>/audio/
+├── onset_01.wav          # Round-robin transient variant 1 (mono, dry + crisp, <=5ms attack)
+├── onset_02.wav          # Round-robin transient variant 2 (mono)
+├── onset_03.wav          # Round-robin transient variant 3 (mono)
+├── onset_04.wav          # Round-robin transient variant 4 (mono, optional)
+├── sub_weight.wav        # Synthesized 20–80Hz phase-coherent sub layer (mono / corr >= +0.95)
+├── loop_bed.wav          # Seamless zero-crossing sustain loop (stereo, >=250ms equal-power xfade)
+├── accent_whoosh.wav     # Velocity-spike whip/flourish accent layer (mono)
+├── tail_decay.wav        # Natural acoustic/rift dissipation tail (stereo)
+└── audio_manifest.json   # Sample rate, LUFS, true peak, loop points, RTPC defaults, SHA-256
+```
+
+#### Frozen `audio_manifest.json` Schema (Version `1`)
+```json
+{
+  "schema_version": 1,
+  "spell_id": "00_konsole_summon",
+  "tier": "preview",
+  "seed": 4201,
+  "sample_rate_hz": 48000,
+  "bit_depth": 24,
+  "loudness_standard": "EBU_R128",
+  "target_lufs": -14.0,
+  "true_peak_dbtp": -1.0,
+  "rtpc_defaults": {
+    "velocity_px_s_min": 150.0,
+    "velocity_px_s_max": 3200.0,
+    "pitch_shift_semitones_range": [-2.0, 3.0],
+    "lpf_cutoff_hz_range": [400.0, 18000.0],
+    "pan_range": [-0.75, 0.75],
+    "haas_delay_max_ms": 12.0,
+    "round_robin_micro_pitch_pct": 5.0,
+    "round_robin_env_jitter_ms": 8.0,
+    "inhibitor_fade_out_ms": 50.0
+  },
+  "stems": {
+    "onset": [
+      { "file": "onset_01.wav", "channels": 1, "duration_sec": 0.45, "integrated_lufs": -14.0, "true_peak_dbtp": -1.1, "attack_ms": 2.4, "sha256": "<hex>" },
+      { "file": "onset_02.wav", "channels": 1, "duration_sec": 0.44, "integrated_lufs": -13.9, "true_peak_dbtp": -1.1, "attack_ms": 2.1, "sha256": "<hex>" },
+      { "file": "onset_03.wav", "channels": 1, "duration_sec": 0.46, "integrated_lufs": -14.1, "true_peak_dbtp": -1.0, "attack_ms": 2.6, "sha256": "<hex>" }
+    ],
+    "sub_weight": { "file": "sub_weight.wav", "channels": 1, "duration_sec": 0.85, "integrated_lufs": -14.0, "true_peak_dbtp": -1.0, "phase_correlation": 1.0, "sha256": "<hex>" },
+    "loop_bed": { "file": "loop_bed.wav", "channels": 2, "duration_sec": 2.40, "integrated_lufs": -14.0, "true_peak_dbtp": -1.1, "seamless_loop": true, "loop_start_sample": 0, "loop_end_sample": 115200, "xfade_ms": 250.0, "sha256": "<hex>" },
+    "accent_whoosh": { "file": "accent_whoosh.wav", "channels": 1, "duration_sec": 0.35, "integrated_lufs": -14.0, "true_peak_dbtp": -1.0, "sha256": "<hex>" },
+    "tail_decay": { "file": "tail_decay.wav", "channels": 2, "duration_sec": 1.60, "integrated_lufs": -14.0, "true_peak_dbtp": -1.2, "sha256": "<hex>" }
+  }
+}
+```
 
 ---
 
@@ -305,7 +360,22 @@ Every spell asset folder MUST ship a valid `manifest.json` conforming to schema 
 
 When `inhibited == 1`:
 - `spell-overlay` unmaps/hides its layer surface (or renders 0 frames and stops its Wayland frame callback loop) and halts all Vulkan compute queues.
-- `spell-daemon` corks PipeWire audio streams and drops polling to `2 Hz` until the inhibitor clears (e.g., game exit or Alt-Tab to non-fullscreen desktop).
+- `spell-daemon` triggers a smooth `50 ms` audio voice fade-out, suspends the audio DSP graph (`0%` CPU), corks PipeWire streams, and drops polling to `2 Hz` until the inhibitor clears (e.g., game exit or Alt-Tab to non-fullscreen desktop).
+
+### 5.4 Real-Time Audio Engine & Live 1000Hz Cursor-to-DSP Contract (`engine/audio/`)
+- **Approved Engine Architectures:**
+  - **Preferred Option A:** **FMOD Core** (Linux-native, PipeWire-compatible, RTPC parameter curves).
+  - **Preferred Option B:** Lean **Rust + PipeWire DSP Graph** (`kira` or `fundsp`) for zero proprietary runtime dependencies.
+- **End-to-End Latency:** `<= 25 ms` from gesture recognition / cast onset to PipeWire audio onset.
+- **Mandatory Live 1000Hz Telemetry-to-DSP Mappings (Static playback is prohibited):**
+
+| Live Telemetry Input | Real-Time Audio Parameter Mapping | Purpose |
+| :--- | :--- | :--- |
+| **Cursor Velocity (`px/s`)** | Pitch shift (`-2` to `+3` semitones), low-pass filter cutoff (`400 Hz -> 18 kHz`), and crossfade gain from `loop_bed` into `accent_whoosh` | Fast sweeps sound sharp, airy, and energetic; slow drags sound warm and heavy |
+| **Cursor Jerk / Acceleration Spike** | Triggers velocity-scaled `accent_whoosh.wav` one-shot with dynamic gain | Rewards crisp flicks and sudden directional reversals |
+| **Cursor X-Position (`0.0–1.0` on 43" 4K `DP-1`)** | Real-time stereo panning (`-0.75` to `+0.75`) + subtle Haas delay (`<= 12 ms`) | Spells cast on left or right edges physically localize across the 43" display |
+| **Repeated Trigger Guard** | Round-robin selection across `onset_01..04.wav` + `±5%` micro-pitch and `±8 ms` envelope jitter | Eliminates robotic "machine-gun" repetition |
+| **Fullscreen 3D Inhibitor** | Smooth `50 ms` voice fade-out and DSP suspension (`0%` CPU) | Zero background audio leaks or CPU drain while gaming |
 
 ---
 
@@ -317,6 +387,10 @@ When `inhibited == 1`:
 4. **NO hardcoded 60fps timers or frame-step assumptions:** All animation, optical-flow blending, fluid steps, and KWin summon curves MUST run frame-rate independently for locked 120Hz HDR.
 5. **NO cross-directory edits:** No agent may edit files outside its Section 2 ownership without a Lead update to `docs/PRODUCTION_BIBLE.md`.
 6. **NO false-positive click stealing:** The Wayland overlay MUST keep an empty `wl_region` input mask (`click-through` at all times), and bare-desktop runes must never steal text selection or clicks inside active application windows.
+7. **NO single mixed raw AI audio clips:** Raw AI audio must never be dropped into the engine without role-separated stems, `100 Hz` HPF frequency allocation, and studio mastering.
+8. **NO AI-generated sub-bass below `80 Hz`:** All `20–80 Hz` sub-bass weight (`sub_weight.wav`) MUST be deterministically synthesized (SuperCollider, Faust, or Python `scipy`/`numpy` DSP) with stereo phase correlation `>= +0.95`.
+9. **NO lossy `.mp3` / `.ogg` master assets in `assets/`:** All deliverable audio stems MUST be uncompressed `48000 Hz / 24-bit` PCM WAV (`pcm_s24le`).
+10. **NO static, unmodulated audio playback:** Every spell MUST modulate real-time DSP parameters from live 1000Hz cursor velocity, jerk, and `DP-1` X-position.
 
 ---
 
@@ -324,12 +398,23 @@ When `inhibited == 1`:
 
 A Vertical Slice Sprint is **NOT DONE** until both stages pass on `DP-1` (`3840x2160` @ `120Hz` HDR):
 
-### Stage 1 — Automated Asset Gate (Astra 6.3, before Fable handoff)
-- Run `python3 qa/verify_assets.py --spell <spell_id>`.
-- Validates `manifest.json` schema + SHA-256 hashes, KTX2 header formats (`BC6H`/`BC7`/`BC5`), mipmap counts, `gutter_px >= 4`, non-zero valid motion-vector distribution, unclipped HDR radiance `> 1.0`, and WAV `48kHz/24-bit` + loudness (`-14 LUFS`, `<= -1.0 dBTP`) + zero-click loop seam.
-- Emits composite contact sheets over `#000000` (black), `#555555` (neutral grey), and `#00FF88` (chroma key green) in `qa/<spell_id>/` verifying zero dark halos and zero cross-tile bleed.
+### Stage 1 — Automated Asset & Audio Gate (Astra 6.3, before Fable handoff)
+- **Visual Gate:** Run `python3 qa/verify_assets.py --spell <spell_id>`.
+  - Validates `manifest.json` schema + SHA-256 hashes, KTX2 header formats (`BC6H`/`BC7`/`BC5`/`BC4`), mipmap counts, `gutter_px >= 4`, non-zero valid motion-vector distribution, and unclipped HDR radiance `> 1.0`.
+  - Emits composite contact sheets over `#000000` (black), `#555555` (neutral grey), and `#00FF88` (chroma key green) in `qa/<spell_id>/` verifying zero dark halos and zero cross-tile bleed.
+- **Audio Gate:** Run `python3 qa/verify_audio.py --spell <spell_id>`.
+  - Fails CI/review if any stem violates:
+    - Strictly `48000 Hz`, `24-bit` PCM WAV (`mono` for positional one-shots `onset_*.wav`, `accent_whoosh.wav`, and `sub_weight.wav`; `stereo` for wide beds/tails `loop_bed.wav`, `tail_decay.wav`).
+    - Loudness within `-14.0 ± 1.0 LUFS` integrated and true peak `<= -1.0 dBTP` (zero digital clipping).
+    - `onset_*.wav` transient attack `<= 5 ms` leading silence.
+    - `loop_bed.wav` wraparound discontinuity check (zero sample-step clicks at loop boundary).
+    - `sub_weight.wav` stereo phase correlation `>= +0.95` (strictly mono-compatible below `80 Hz`) and verified `< 80 Hz` dominance; AI mid/high stems verified clean below `100 Hz`.
+    - `audio_manifest.json` schema version `1` and SHA-256 checksums match every WAV file.
 
 ### Stage 2 — Native Video + Audio Look-Dev Gate (Fable capture -> Astra audit)
 - Fable runs `tools/replay_gesture.sh --spell <spell_id> --seed <seed>`, which replays a deterministic 1000Hz pointer path into `spell-daemon`, records `4K/120Hz` (or native 4K/60–120fps) desktop video + PipeWire audio via `wf-recorder` into `qa/<spell_id>/capture.mp4`, and extracts keyframe stills at `t = 0.0s, 0.2s, 0.5s, 1.0s, 2.0s`.
-- Astra audits the real recorded video, stills, and audio waveform/spectrum and writes `spells/<spell_id>/QA_REPORT.md` with concrete visual/physical art-direction findings (Pass/Fail per criterion).
+- Astra audits the real recorded video, stills, and audio waveform/spectrum and writes `spells/<spell_id>/QA_REPORT.md` with concrete visual/physical art-direction findings (Pass/Fail per criterion), specifically auditing:
+  - Visual-to-audio onset alignment (`<= 25 ms` perceived sync on the rift tear and window materialization).
+  - Smoothness of velocity-to-filter sweeps and stereo panning across the 43" `DP-1` display.
+  - Low-end clarity (zero mud between synthesized `sub_weight` and elemental mids) and absence of loop seams.
 - Sprint merges to `main` only when `QA_REPORT.md` records **PASS** on all visual, audio, performance, and inhibitor criteria.
