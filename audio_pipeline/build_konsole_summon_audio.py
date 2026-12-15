@@ -83,12 +83,12 @@ def pressure_layer(source, n):
     return body
 
 
-def shape(role, source, foley, body=None, *, tail_seconds=1.15, cues=None):
+def shape(role, source, foley, body=None, *, tail_seconds=1.15, onset_seconds=0.45, cues=None):
     onset = role in ONSET
     bed = role == "loop_bed"
     wide = bed or role == "tail_decay"
     seconds = {"loop_bed": 2.65, "tail_decay": tail_seconds, "accent_whoosh": 0.35}.get(
-        role, 0.45
+        role, onset_seconds
     )
     n = round(RATE * seconds)
     if len(source) < n:

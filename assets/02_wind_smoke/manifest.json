@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "spell_id": "02_wind_smoke",
+  "tier": "preview",
+  "seed": 4401,
+  "color_space": "linear_rec709",
+  "normal_y_convention": "opengl_y_up",
+  "premultiplied_alpha": true,
+  "flipbooks": {
+    "wind_debris": {
+      "atlas_grid": {
+        "rows": 4,
+        "cols": 4
+      },
+      "tile_px": 128,
+      "gutter_px": 4,
+      "frame_count": 16,
+      "native_fps": 30.0,
+      "looping": false,
+      "files": {
+        "rlt_a": "wind_debris_rlt_a.ktx2",
+        "bbf_e": "wind_debris_bbf_e.ktx2",
+        "emissive_hdr": "wind_debris_emissive_hdr.ktx2",
+        "mv": "wind_debris_mv.ktx2"
+      },
+      "sha256": {
+        "wind_debris_rlt_a.ktx2": "561f60672886de4bdae1b71787a4e2f2fc8dcf0d9d824e7429b61ed87333e539",
+        "wind_debris_bbf_e.ktx2": "a7739ba189342d28109a2ec3a167f8f89287506e25b178475c8b8a8af9a07335",
+        "wind_debris_emissive_hdr.ktx2": "126bba61432713a5b430d52799085b272a5d1a20e82180c70be2039d0a652514",
+        "wind_debris_mv.ktx2": "055005b1b31ad5b5b458744ec3b42d7442fb74cc41ffe9d772278f122405b810"
+      },
+      "hdr_peak_radiance": 2.9,
+      "mv_max_displacement_px": 11.589844703674316
+    },
+    "smoke_ribbon": {
+      "atlas_grid": {
+        "rows": 8,
+        "cols": 8
+      },
+      "tile_px": 256,
+      "gutter_px": 4,
+      "frame_count": 64,
+      "native_fps": 30.0,
+      "looping": false,
+      "files": {
+        "rlt_a": "smoke_ribbon_rlt_a.ktx2",
+        "bbf_e": "smoke_ribbon_bbf_e.ktx2",
+        "emissive_hdr": "smoke_ribbon_emissive_hdr.ktx2",
+        "mv": "smoke_ribbon_mv.ktx2"
+      },
+      "sha256": {
+        "smoke_ribbon_rlt_a.ktx2": "144903cc02ec217ff4f328704976ec9ffaf06d50cabc212b46f4bc5850a14493",
+        "smoke_ribbon_bbf_e.ktx2": "49ca16a9c8f024b18caadc5aee0facd7d09a427512defd6fe2b5940ce5640e75",
+        "smoke_ribbon_emissive_hdr.ktx2": "6e62aefca0e8e839c72cb6b7de8a730cb7056ac60466a1692a6f3dc966e0ca14",
+        "smoke_ribbon_mv.ktx2": "dee5386c2436032d484cd2cc52dad4564b076eec97b5e0a375ad982b6bdd6e6e"
+      },
+      "hdr_peak_radiance": 3.4,
+      "mv_max_displacement_px": 24.738906860351562
+    },
+    "wind_slash": {
+      "atlas_grid": {
+        "rows": 8,
+        "cols": 8
+      },
+      "tile_px": 256,
+      "gutter_px": 4,
+      "frame_count": 64,
+      "native_fps": 30.0,
+      "looping": false,
+      "files": {
+        "rlt_a": "wind_slash_rlt_a.ktx2",
+        "bbf_e": "wind_slash_bbf_e.ktx2",
+        "emissive_hdr": "wind_slash_emissive_hdr.ktx2",
+        "mv": "wind_slash_mv.ktx2"
+      },
+      "sha256": {
+        "wind_slash_rlt_a.ktx2": "723b8ef675bbb489fabafcc24d695020d4b010655002c56446985f38cb43e2ab",
+        "wind_slash_bbf_e.ktx2": "172d01be04201c92fa261ab1110311f4a5e30536c413f30e2c956a7c13c3c706",
+        "wind_slash_emissive_hdr.ktx2": "df3ec114d3391fe88ca7cecafebe6c9f096b2879733fbc81199c6d70e7435d1a",
+        "wind_slash_mv.ktx2": "07bccd4848af9ffe8061abad3c293b7e756e6e85a148dc546216a0d5fec14808"
+      },
+      "hdr_peak_radiance": 7.25,
+      "mv_max_displacement_px": 21.681753158569336
+    }
+  },
+  "audio_manifest": "audio/audio_manifest.json",
+  "common_sha256": {
+    "blue_noise_256.ktx2": "f5b384de7791a7a2b69d9e97f938cfc01226fa48732edc84c75c28cf5f5972b4"
+  },
+  "pbr_sets": {
+    "wind_shear": {
+      "resolution_px": [
+        512,
+        512
+      ],
+      "files": {
+        "normal": "wind_shear_normal.ktx2"
+      },
+      "sha256": {
+        "wind_shear_normal.ktx2": "ffe240ec3cf404bee46ff11b75d2f2f7b1a1dd89d0dd932037b863e2426b9362"
+      }
+    }
+  }
+}

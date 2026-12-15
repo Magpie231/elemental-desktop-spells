@@ -106,3 +106,31 @@ python3 qa/test_astra.py
 The LUT samples 800–6500 K at 256 uniformly spaced temperatures. Four identical rows fit a BC6H block. Sample the center row at `u = (0.5 + 255 * temperature) / 256` with clamping. The volume `bbf_e.A` channel stores normalized artistic temperature calibrated from the integrated Cycles flame pass. It drives the LUT. The RGB atlas already contains premultiplied HDR emission. The cinder scalar is normalized peak emission. The renderer should spawn successive plume instances while channeling. These are finite sequences, so wrapping the last frame back to the first would restart ignition.
 
 Audio uses isolated combustion snaps, draft, roaring bed, whip, ember release and burst-conditioned Foley. The 72–34 Hz pressure drop is synthesized locally. For repeat mastering, supply the same nine dry WAV roles as above via `--source-dir`. Keep each tier's picture-conditioned Foley separate.
+
+## Aeromancy · Sprint 2
+
+Use the same Blender, KTX, audio and Python environments as above. Start with `tier=preview`, then repeat with `tier=hero` and its own cache. Run from the repository root. The GPU lock is shared with the live desktop benchmark.
+
+```sh
+set -e
+tier=preview
+out="blender_pipeline/cache/02_wind_smoke/$tier"
+for name in smoke_ribbon wind_slash wind_debris wind_shear_normal
+do
+  flock /tmp/elemental-spells-gpu.lock blender -b --factory-startup -t 12 --python-exit-code 1 \
+    -P "blender_pipeline/bake_$name.py" -- --tier "$tier" --seed 4401 --out-dir "$out"
+done
+python3 blender_pipeline/pack_assets.py --spell 02_wind_smoke --tier "$tier" --seed 4401 --in-dir "$out"
+mkdir -p qa/02_wind_smoke
+cp "$out/wind_slash_preview.mp4" qa/02_wind_smoke/
+python3 audio_pipeline/build_wind_audio.py --tier "$tier" --seed 4401 \
+  --video-ref qa/02_wind_smoke/wind_slash_preview.mp4
+python3 qa/verify_assets.py --spell 02_wind_smoke
+python3 qa/verify_audio.py --spell 02_wind_smoke
+python3 qa/test_astra.py
+python3 qa/test_fire.py
+```
+
+The 64-frame bakes accept `--vdb-dir` with 64 centered Z-up density volumes sorted in frame order. The slash adds a tapered Geometry Nodes profile to the wake. The packer rolls the projected camera passes together before calculating optical flow. The emission scalar is max RGB divided by the declared peak. The slipstream normal uses the same wrapped OpenGL tangent convention as heat haze. Its fine striations run along U.
+
+The approved local MMAudio path uses `MMAUDIO_DIR` and `MMAUDIO_PYTHON`. The eight dry recordings can be reused across tiers. Generate fresh video-conditioned Foley for each picture. To master from cached sources, pass `--source-dir DIR` with those nine WAV files. Pressure below 80 Hz comes from the deterministic pitch sweep alone.

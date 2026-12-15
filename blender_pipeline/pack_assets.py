@@ -11,10 +11,17 @@ from scipy.ndimage import distance_transform_edt
 from textures import write
 from preview import movie
 from rift_layers import RiftLayers, plate
+from wind_layers import WindLayers, PEAK as WIND_PEAK
 from fire_layers import FireLayers, PEAK, haze
 
 SPELL = "00_konsole_summon"
 GUTTER = 4
+DEFAULT_SEED = {SPELL: 4201, "01_fire": 4301, "02_wind_smoke": 4401}
+BOOKS = {
+    SPELL: [("spark_embers", 4), ("rift_vortex", 8)],
+    "01_fire": [("fire_embers", 4), ("fire_burst", 8), ("fire_plume", 8)],
+    "02_wind_smoke": [("wind_debris", 4), ("smoke_ribbon", 8), ("wind_slash", 8)],
+}
 
 
 def read(folder, name, i=1):
@@ -75,6 +82,8 @@ def flipbook(folder, out, name, grid, tile):
 
     layers = RiftLayers(size) if name == "rift_vortex" else None
     thermal = name in ("fire_plume", "fire_burst")
+    if name in ("smoke_ribbon", "wind_slash"):
+        layers = WindLayers(name, size)
     if thermal:
         layers = FireLayers(name, size)
         info["temperature_kelvin_range"] = [800, 6500]
@@ -91,7 +100,7 @@ def flipbook(folder, out, name, grid, tile):
         for c in range(6):
             light[..., c] = cv2.GaussianBlur(light[..., c], (3, 3), 0.65)
         light = np.minimum(light, a[..., None])
-        if name == "fire_embers":
+        if name in ("fire_embers", "wind_debris"):
             # Band-limit the hairline fissures at tile resolution. Normalize
             # by filtered coverage to keep silhouettes premultiplied.
             soft = cv2.GaussianBlur(a, (5, 5), 0.70)
@@ -108,7 +117,7 @@ def flipbook(folder, out, name, grid, tile):
             mv[cv2.dilate(prev, np.ones((9, 9), "u1")) < 2] = 0
             put("mv", i - 1, mv)
         prev = gray
-    peak = PEAK.get(name, 11.5 if name == "rift_vortex" else 8.5)
+    peak = (PEAK | WIND_PEAK).get(name, 11.5 if name == "rift_vortex" else 8.5)
     info["hdr_peak_radiance"] = peak
     scale = float(atlas["emissive_hdr"].max())
     displacement = float(abs(atlas["mv"]).max())
@@ -170,7 +179,7 @@ def pbr(folder, out, size):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tier", choices=["preview", "hero"], required=True)
-    parser.add_argument("--spell", choices=[SPELL, "01_fire"], default=SPELL)
+    parser.add_argument("--spell", choices=BOOKS, default=SPELL)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--in-dir", type=Path, required=True)
     parser.add_argument(
@@ -183,6 +192,7 @@ def main():
     cv2.setNumThreads(6)
     folder = args.in_dir
     fire = args.spell == "01_fire"
+    wind = args.spell == "02_wind_smoke"
     out = Path("assets") / args.spell
     factor = 2 if args.tier == "hero" else 1
     noise = Path("assets/common/blue_noise_256.ktx2")
@@ -190,7 +200,7 @@ def main():
         schema_version=1,
         spell_id=args.spell,
         tier=args.tier,
-        seed=args.seed if args.seed is not None else (4301 if fire else 4201),
+        seed=args.seed if args.seed is not None else DEFAULT_SEED[args.spell],
         color_space="linear_rec709",
         normal_y_convention="opengl_y_up",
         premultiplied_alpha=True,
@@ -198,11 +208,7 @@ def main():
         audio_manifest="audio/audio_manifest.json",
         common_sha256={noise.name: hashlib.sha256(noise.read_bytes()).hexdigest()},
     )
-    sequences = (
-        [("fire_embers", 4), ("fire_burst", 8), ("fire_plume", 8)]
-        if fire
-        else [("spark_embers", 4), ("rift_vortex", 8)]
-    )
+    sequences = BOOKS[args.spell]
     if args.only:
         if not fire:
             parser.error("--only requires --spell 01_fire")
@@ -219,18 +225,20 @@ def main():
     if args.only:
         if "fire_burst" in args.only:
             movie(folder, "fire_burst")
-    elif fire:
-        from gen_blackbody_lut import generate
+    elif wind or fire:
+        if fire:
+            from gen_blackbody_lut import generate
 
-        manifest["lut"] = {"blackbody_lut": generate(out)}
-        height = read(folder, "heat_haze_normal")["Emission"][..., 0]
+            manifest["lut"] = {"blackbody_lut": generate(out)}
+        name = "wind_shear" if wind else "heat_haze"
+        height = read(folder, name + "_normal")["Emission"][..., 0]
         size = 512 * factor
         if height.shape != (size, size):
-            raise ValueError("Heat haze dimensions disagree with tier")
+            raise ValueError(f"{name} dimensions disagree with tier")
         info = dict(resolution_px=[size, size], files={}, sha256={})
-        save(out, "heat_haze", info, "normal", 5, haze(height))
-        manifest["pbr_sets"] = {"heat_haze": info}
-        movie(folder, "fire_burst")
+        save(out, name, info, "normal", 5, haze(height))
+        manifest["pbr_sets"] = {name: info}
+        movie(folder, "wind_slash" if wind else "fire_burst")
     else:
         manifest["pbr_sets"] = pbr(folder, out, 1024 * factor)
         movie(folder)

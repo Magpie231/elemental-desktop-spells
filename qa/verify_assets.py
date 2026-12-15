@@ -112,7 +112,11 @@ def composite(out, name, proc, rgb, alpha, cols):
         return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
 
     fg = linear(color.clip(0, 1)) * a
-    for bg in ["000000", "555555", "00FF88"]:
+    backgrounds = ["000000", "555555", "00FF88"]
+    if name in ("smoke_ribbon", "wind_slash"):
+        check_matte(alpha, fg)
+        backgrounds.append("D8D8D8")
+    for bg in backgrounds:
         v = linear(np.array(list(bytes.fromhex(bg)), dtype="f") / 255)
         x = fg + v * (1 - a)
         srgb = np.where(x < 0.0031308, x * 12.92, 1.055 * x ** (1 / 2.4) - 0.055)
@@ -166,7 +170,10 @@ def flipbook(folder, out, proc, name, info, n, factor):
     check(alpha.max() > 0.5 and (light.max(axis=(0, 1, 2)) > 0.01).all(), "Empty lights")
     fire = name.startswith("fire_")
     thermal = name in ("fire_plume", "fire_burst")
-    if fire:
+    wind = name in ("smoke_ribbon", "wind_slash", "wind_debris")
+    if wind:
+        verify_wind_book(name, alpha, light, hdr)
+    elif fire:
         verify_fire_book(name, info, alpha, light, b[..., 3], hdr)
     elif factor == 2:
         illumination(name, light, alpha)
@@ -195,7 +202,9 @@ def flipbook(folder, out, proc, name, info, n, factor):
     print(name, "decoded peak", hdr.max(), "active flow std", flow[alpha > 0.1].std())
     tint = np.array([0.05, 0.04, 0.09] if n == 8 else [0.35, 0.58, 0.84], dtype="f")
     reflected = light.sum(axis=3, keepdims=True) * tint
-    if fire:
+    if wind:
+        reflected = light.sum(axis=3, keepdims=True) * np.array([0.19, 0.22, 0.24], "f")
+    elif fire:
         # Warm front/bottom bounce under cool skylight, retaining the soot silhouette.
         reflected = light[..., [3, 5]].sum(axis=-1, keepdims=True) * np.array(
             [0.24, 0.085, 0.028], "f"
@@ -224,6 +233,47 @@ def flipbook(folder, out, proc, name, info, n, factor):
         180,
         [f"{i:02}   {d}" for i in selected for d in names],
     )
+
+
+def check_leaf(alpha):
+    ratios = []
+    for tile in alpha:
+        mask = (tile > 0.5).astype("u1")
+        check(cv2.connectedComponents(mask)[0] == 2, "Detached leaf fragments")
+        dims = cv2.minAreaRect(cv2.findNonZero(mask))[1]
+        check(min(dims) > 0, "Flat debris")
+        ratios.append(max(dims) / min(dims))
+    print("Leaf aspect min/median", round(min(ratios), 2), round(float(np.median(ratios)), 2))
+    check(min(ratios) > 2.5 and np.median(ratios) > 3.5, "Short leaf")
+
+
+def verify_wind_book(name, alpha, light, hdr):
+    lo, hi = {"smoke_ribbon": (2.5, 4.5), "wind_slash": (5.5, 8.5), "wind_debris": (2, 4)}[name]
+    check(lo <= hdr.max() <= hi, "Aeromancy radiance")
+    check(max(alpha[:, [0, -1]].max(), alpha[:, :, [0, -1]].max()) < 0.01, "Clipped wind tile")
+    if name == "wind_debris":
+        check_leaf(alpha)
+        illumination(name, light, alpha)
+        return
+    coverage = (alpha > 0.05).mean(axis=(1, 2))
+    print(name, f"peak coverage {coverage.max():.2%} at tile {coverage.argmax()}")
+    check((0.68 if name == "smoke_ribbon" else 0.65) <= coverage.max() <= 0.82, "Wind framing")
+    check(alpha[-1].max() < 0.01 and hdr[-1].max() < 0.01, "Wind fade")
+    dense = alpha > 0.60
+    check(dense.any(), "Thin mist")
+    back, front = light[dense, 4:6].mean(axis=0, dtype=np.float64)
+    print(name, "dense back/front", round(back, 4), round(front, 4))
+    check(front > back, "Reversed wind lights")
+
+
+def check_matte(alpha, foreground):
+    # Display-linear contribution before compositing over the light desktop.
+    # Black-fringed or twice-premultiplied wisps lose their straight luminance.
+    edge = (alpha > 0.025) & (alpha < 0.15)
+    check(edge.any(), "Missing translucent wind edges")
+    luma = (foreground[edge] @ np.array([0.2126, 0.7152, 0.0722], "f")) / alpha[edge]
+    print("Wind edge straight luminance p05", round(float(np.percentile(luma, 5)), 3))
+    check(np.percentile(luma, 5) > 0.09, "Dark wind matte")
 
 
 def verify_fire_book(name, info, alpha, light, temp, hdr):
@@ -282,18 +332,24 @@ def verify_fire_maps(folder, out, doc, proc, side):
         draw.line((x, 142, x, 151), fill="white")
         draw.text((x, 159), f"{k} K", font=font, anchor="mt")
     chart.save(out / "blackbody_lut.png")
-    info = doc["pbr_sets"]["heat_haze"]
+    verify_normal(folder, out, doc, side, "heat_haze")
+
+
+def verify_normal(folder, out, doc, side, name):
+    info = doc["pbr_sets"][name]
     check(info["resolution_px"] == [side, side], "Heat haze resolution")
-    xy = group(folder, "heat_haze", info, {"normal": 5}, side)["normal"] * 2 - 1
+    xy = group(folder, name, info, {"normal": 5}, side)["normal"] * 2 - 1
     check(xy.std() > 0.035 and np.max((xy**2).sum(axis=-1)) < 1, "Degenerate haze normal")
+    if name == "wind_shear":
+        check(xy[..., 1].std() > 1.6 * xy[..., 0].std(), "Isotropic slipstream")
     for axis in (0, 1):
         normal = np.mean(abs(np.diff(xy, axis=axis)))
         seam = np.mean(abs(xy.take(0, axis=axis) - xy.take(-1, axis=axis)))
-        print("Haze seam/interior", axis, round(float(seam / normal), 3))
+        print(name, "seam/interior", axis, round(float(seam / normal), 3))
         check(seam < 1.7 * normal, "Heat haze seam")
     z = np.sqrt(1 - (xy**2).sum(axis=-1))
     normal = np.dstack((xy, z)) * 0.5 + 0.5
-    sheet(out, "heat_haze_normal", [np.tile(normal, (2, 2, 1))], 1, 1024)
+    sheet(out, name + "_normal", [np.tile(normal, (2, 2, 1))], 1, 1024)
 
 
 def main():
@@ -309,6 +365,12 @@ def main():
     noise = folder.parent / "common/blue_noise_256.ktx2"
     noise_spectrum(decode(verified(noise, doc["common_sha256"][noise.name]), 0, 256))
     factor = 2 if doc["tier"] == "hero" else 1
+    if doc["spell_id"] == "02_wind_smoke":
+        for name, n in [("wind_debris", 4), ("wind_slash", 8), ("smoke_ribbon", 8)]:
+            flipbook(folder, out, proc, name, doc["flipbooks"][name], n, factor)
+        verify_normal(folder, out, doc, 512 * factor, "wind_shear")
+        print("PASS assets")
+        return
     if doc["spell_id"] == "01_fire":
         for name, n in [("fire_plume", 8), ("fire_burst", 8), ("fire_embers", 4)]:
             flipbook(folder, out, proc, name, doc["flipbooks"][name], n, factor)

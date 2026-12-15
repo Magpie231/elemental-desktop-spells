@@ -9,12 +9,13 @@ from tempfile import TemporaryDirectory
 import unittest
 import numpy as np
 import soundfile as sf
-from verify_assets import decode, illumination
+from verify_assets import decode, illumination, check_leaf, check_matte
 from verify_audio import verify, check_body
 from gate import verified
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "audio_pipeline"))
 from build_konsole_summon_audio import HP, RATE
+from build_wind_audio import pressure
 from scipy.signal import sosfreqz
 
 ROOT = Path("assets/00_konsole_summon")
@@ -67,6 +68,44 @@ class StageOne(unittest.TestCase):
             entry["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
             with self.assertRaisesRegex(ValueError, "Loop seam"):
                 verify(path, entry)
+
+
+class Aeromancy(unittest.TestCase):
+    def test_detached_mote(self):
+        a = np.zeros((1, 64, 64), "f")
+        a[:, 8:56, 26:34] = 1
+        check_leaf(a)
+        a[:, 5, 6] = 1
+        with self.assertRaisesRegex(ValueError, "Detached"):
+            check_leaf(a)
+
+    def test_dark_wisp(self):
+        a = np.full((8, 8), 0.07, "f")
+        silver = np.array([0.43, 0.54, 0.67], "f") * a[..., None]
+        check_matte(a, silver)
+        with self.assertRaisesRegex(ValueError, "Dark wind matte"):
+            check_matte(a, silver * a[..., None])
+
+    def test_pressure_wave(self):
+        wave = pressure().ravel()
+        self.assertEqual(len(wave), round(0.75 * RATE))
+
+        def hz(x):
+            return np.argmax(abs(np.fft.rfft(x * np.hanning(len(x)), n=RATE)))
+
+        self.assertGreater(hz(wave[:3840]), 52)
+        self.assertAlmostEqual(hz(wave[-9600:]), 30, delta=2)
+        self.assertTrue(np.array_equal(wave, pressure().ravel()))
+
+    def test_slipstream_direction(self):
+        from fire_layers import haze
+
+        angle = np.arange(512) * 2 * np.pi / 512
+        height = np.sin(angle)[None, :] + 4 * np.sin(angle[:, None] * 3)
+        xy = haze(height.astype("f")) * 2 - 1
+        self.assertLess(xy[0, 0, 0], 0)
+        self.assertGreater(xy[0, 0, 1], 0)
+        self.assertGreater(xy[..., 1].std(), xy[..., 0].std() * 2)
 
 
 if __name__ == "__main__":

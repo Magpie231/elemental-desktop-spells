@@ -11,7 +11,9 @@ def check(ok, message):
 
 def load(audio=False):
     p = argparse.ArgumentParser()
-    p.add_argument("--spell", required=True, choices=["00_konsole_summon", "01_fire"])
+    p.add_argument(
+        "--spell", required=True, choices=["00_konsole_summon", "01_fire", "02_wind_smoke"]
+    )
     spell = p.parse_args().spell
     folder = Path("assets") / spell
     dest = Path("qa") / spell

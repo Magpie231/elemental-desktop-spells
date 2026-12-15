@@ -129,6 +129,18 @@ def main():
     hits = stems["onset"]
     fire = doc["spell_id"] == "01_fire"
     title = "Pyromancy" if fire else "Arcane Rift"
+    wind = doc["spell_id"] == "02_wind_smoke"
+    if wind:
+        title = "Aeromancy"
+        check(len(hits) == 4, "Four cleave variants required")
+        for role, duration in [
+            ("sub_weight", 0.75),
+            ("loop_bed", 2.40),
+            ("tail_decay", 1.30),
+            ("accent_whoosh", 0.35),
+        ]:
+            check(abs(stems[role]["duration_sec"] - duration) < 0.001, role + " duration")
+        check(all(abs(hit["duration_sec"] - 0.40) < 0.001 for hit in hits), "Cleave duration")
     if fire:
         check(len(hits) == 4, "Four ignition variants required")
         check(abs(stems["sub_weight"]["duration_sec"] - 0.90) < 0.001, "Furnace duration")
@@ -153,7 +165,7 @@ def main():
     )
     for (role, entry), (wave, spec) in zip(entries.items(), axes):
         check(entry["file"] == role + ".wav", role + " filename")
-        x = verify(folder / entry["file"], entry, fire)
+        x = verify(folder / entry["file"], entry, fire or wind)
         if role == "loop_bed":
             sustain, ax = plt.subplots(figsize=(10, 3.6), layout="constrained")
             for band, levels in loop_levels(x).items():
