@@ -34,6 +34,7 @@ const IDLE_WAKE: Duration = Duration::from_secs(5);
 struct Args {
     hero: String,
     chord: u32,
+    freehand: bool,
     spawn: Option<Vec<String>>,
     bridge: bool,
     audio: bool,
@@ -47,7 +48,8 @@ fn usage() -> ! {
     eprintln!(
         "spell-daemon [options]\n\
          \x20 --hero NAME        hero output (default DP-1)\n\
-         \x20 --chord side|rmb|none  drag-chord button (default side = BTN_SIDE)\n\
+         \x20 --chord side|rmb|none  rune drag-chord button (default side = BTN_SIDE)\n\
+         \x20 --freehand         also allow bare-desktop freehand gestures without holding a side button\n\
          \x20 --element fire|wind  what a channelled stroke conjures (default fire;\n\
          \x20                    change it later with: spell-ctl element NAME)\n\
          \x20 --summon-cmd CMD   command spawned on cast (default: konsole)\n\
@@ -65,6 +67,7 @@ fn parse_args() -> Args {
     let mut a = Args {
         hero: "DP-1".into(),
         chord: buttons::SIDE_BACK,
+        freehand: false,
         spawn: Some(vec!["konsole".into()]),
         bridge: true,
         audio: true,
@@ -85,6 +88,7 @@ fn parse_args() -> Args {
                     _ => usage(),
                 }
             }
+            "--freehand" => a.freehand = true,
             "--summon-cmd" => a.spawn = Some(val().split_whitespace().map(String::from).collect()),
             "--no-spawn" => a.spawn = None,
             "--no-bridge" => a.bridge = false,
@@ -263,12 +267,13 @@ impl Core {
             return;
         }
         self.evdev_seen = true;
+        let btn_changed = m.buttons != self.buttons;
         self.buttons = m.buttons;
         let (mx, my) = self.fusion.on_rel(m.t_ns, m.dx, m.dy);
         self.pend.0 += mx;
         self.pend.1 += my;
         self.last_raw_ns = m.t_ns;
-        if m.t_ns.saturating_sub(self.last_sample_ns) < MIN_SAMPLE_NS {
+        if !btn_changed && m.t_ns.saturating_sub(self.last_sample_ns) < MIN_SAMPLE_NS {
             return;
         }
         if !self.fusion.is_init() {
@@ -316,13 +321,15 @@ impl Core {
         if forced.is_some() {
             flags |= ctx::REPLAY_SYNTHETIC;
         }
-        // 01_fire: the trail is channelled over bare desktop with nothing
-        // held, or anywhere on the hero output with the fire chord.
+        // Live spells require holding a mouse side button by default
+        // (BTN_SIDE for discrete runes, BTN_EXTRA for elemental channeling).
+        // Bare-desktop freehand is opt-in (--freehand) or synthetic replay.
+        let allow_freehand = forced.is_some() || self.args.freehand;
         let only = self.replay.as_ref().and_then(|r| r.spell);
         let element = self.element;
         let fire_on = only.is_none_or(|s| s == element) && self.cast.is_none() && !self.inhibited();
         let fire_chord = self.buttons & buttons::SIDE_FWD != 0 && self.buttons & buttons::LMB == 0 && self.args.chord != buttons::SIDE_FWD && output == 0;
-        let fire_eligible = output == 0 && bare && self.buttons & !buttons::SIDE_FWD == 0;
+        let fire_eligible = allow_freehand && output == 0 && bare && self.buttons & !buttons::SIDE_FWD == 0;
         let fire_action = if fire_on {
             self.fire.push(fire::Sample {
                 t: t_ns as f64 * 1e-9,
@@ -368,7 +375,7 @@ impl Core {
             0
         } else if chord {
             MODE_CHORD
-        } else if bare && self.buttons == 0 {
+        } else if allow_freehand && bare && self.buttons == 0 {
             MODE_BARE
         } else {
             0
