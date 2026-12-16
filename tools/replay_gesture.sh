@@ -134,6 +134,16 @@ for k in sys.argv[1].split("."):
     v = v[k]
 print(json.dumps(v))' "$1"; }
 cpu_ticks() { awk '{print $14 + $15}' "/proc/$1/stat"; }
+# Per-thread CPU ticks of the daemon and the overlay, "process/thread ticks" per line:
+# says who it was when the idle or inhibited CPU check fails.
+thread_ticks() {
+    local pid t
+    for pid in "$daemon_pid" "$overlay_pid"; do
+        for t in /proc/"$pid"/task/*; do
+            [ -r "$t/stat" ] && echo "$(cat "/proc/$pid/comm")/$(cat "$t/comm") $(awk '{print $14 + $15}' "$t/stat")"
+        done
+    done 2>/dev/null
+}
 now() { date +%s.%N; }
 
 # --- processes ---------------------------------------------------------------
@@ -346,8 +356,10 @@ recorder=""
 status >"$work/status_inhibited.json"
 cp "$runtime/overlay_telemetry.json" "$work/overlay_inhibited.json"
 inh_cpu0=$(( $(cpu_ticks "$daemon_pid") + $(cpu_ticks "$overlay_pid") ))
+thread_ticks >"$work/inh_threads0.txt"
 sleep 2
 inh_cpu1=$(( $(cpu_ticks "$daemon_pid") + $(cpu_ticks "$overlay_pid") ))
+thread_ticks >"$work/inh_threads1.txt"
 status >"$work/status_inhibited_end.json"
 refused=0
 "$ctl" replay --spell "$spell" --seed "$seed" --json >"$work/refused.json" 2>&1 || refused=1
@@ -451,7 +463,7 @@ ALIGN
 fi
 
 # --- report ---------------------------------------------------------------------
-python3 - "$work" "$out" "$capture" "$seed" "$spell" "$cork_ms" "$refused" "$idle_cpu0" "$idle_cpu1" "$inh_cpu0" "$inh_cpu1" "$rec_start" "$gpu_idle_max" "$lock_waited" "$blender_running" "$keys" <<'PY'
+SPELL_REPO="$repo" python3 - "$work" "$out" "$capture" "$seed" "$spell" "$cork_ms" "$refused" "$idle_cpu0" "$idle_cpu1" "$inh_cpu0" "$inh_cpu1" "$rec_start" "$gpu_idle_max" "$lock_waited" "$blender_running" "$keys" <<'PY'
 import array, json, math, os, subprocess, sys, datetime, wave
 gpu_idle_max, lock_waited, blender_running = sys.argv[13:16]
 keys = [float(k) for k in sys.argv[16].split()]
@@ -484,6 +496,18 @@ gpu = ov["gpu_frame_ms"]
 latency = s_cast["audio"]["last_onset_latency_ms"]
 callbacks_frozen = s_inh_end["audio"]["callbacks"] == s_inh["audio"]["callbacks"]
 inh_cpu_ms = (int(inh1) - int(inh0)) * 1000.0 / tick
+def by_thread(a, b):
+    def read(name):
+        d = {}
+        try:
+            for line in open(os.path.join(work, name)):
+                k, v = line.rsplit(" ", 1)
+                d[k] = d.get(k, 0) + int(v)
+        except Exception:
+            pass
+        return d
+    x, y = read(a), read(b)
+    return {k: round((y[k] - x.get(k, 0)) * 1000.0 / tick, 1) for k in y if y[k] - x.get(k, 0) > 0}
 idle_cpu_ms = (int(idle1) - int(idle0)) * 1000.0 / tick
 cork = None if cork_ms == "null" else float(cork_ms)
 
@@ -546,6 +570,7 @@ inhibitor = {
     "audio_callbacks_during_2s": s_inh_end["audio"]["callbacks"] - s_inh["audio"]["callbacks"],
     "overlay_state": ov_inh["state"],
     "cpu_ms_daemon_plus_overlay_during_2s": inh_cpu_ms,
+    "cpu_ms_by_thread": by_thread("inh_threads0.txt", "inh_threads1.txt"),
     "replay_refused_while_inhibited": refused == "1",
     "resumed": not s_res["inhibited"],
 }
@@ -633,18 +658,29 @@ def pan_loop():
     # Click scan: a discontinuity (such as a bad loop splice) is a sample step far
     # above the steps around it. Compare every step of the mono mix with the RMS
     # step of the 20 ms around it, over the whole sustained part.
-    mono = [(left[i] + right[i]) * 0.5 for i in range(a, b)]
-    steps = [abs(mono[i + 1] - mono[i]) for i in range(len(mono) - 1)]
-    w20 = int(0.02 * rate)
-    acc = [0.0]
-    for v in steps:
-        acc.append(acc[-1] + v * v)
-    worst, clicks = 0.0, 0
-    for i in range(w20, len(steps) - w20):
-        local = math.sqrt((acc[i + w20] - acc[i - w20]) / (2 * w20)) + 1e-9
-        r = steps[i] / local
-        worst = max(worst, r)
-        clicks += r > 8.0
+    def step_ratios(mono, rate):
+        steps = [abs(mono[i + 1] - mono[i]) for i in range(len(mono) - 1)]
+        w20 = int(0.02 * rate)
+        acc = [0.0]
+        for v in steps:
+            acc.append(acc[-1] + v * v)
+        return [steps[i] / (math.sqrt((acc[i + w20] - acc[i - w20]) / (2 * w20)) + 1e-9) for i in range(w20, len(steps) - w20)]
+    # A bed with transients of its own (the fire's crackle) reaches such ratios
+    # with no splice at all: the same scan of the stem itself, away from its
+    # loop point, gives what the material does, and a click is a step clearly
+    # above that.
+    stem_worst = None
+    try:
+        sw = wave.open(os.path.join(os.environ["SPELL_REPO"], "assets", spell, "audio", "loop_bed.wav"))
+        ch, width = sw.getnchannels(), sw.getsampwidth()
+        raw = sw.readframes(sw.getnframes())
+        vals = [int.from_bytes(raw[i:i + width], "little", signed=True) for i in range(0, len(raw), width)]
+        stem_worst = max(step_ratios([sum(vals[i:i + ch]) / ch for i in range(0, len(vals), ch)], sw.getframerate()))
+    except Exception:
+        pass
+    limit = max(8.0, 1.25 * (stem_worst or 0.0))
+    ratios = step_ratios([(left[i] + right[i]) * 0.5 for i in range(a, b)], rate)
+    worst, clicks = max(ratios), sum(r > limit for r in ratios)
     start_lr = head[0] - head[1]
     end_rl = tail[1] - tail[0]
     r = {
@@ -662,8 +698,10 @@ def pan_loop():
         "level_profile": profile,
         "rtpc_snapshots": sweep.get("snapshots"),
         "click_scan": {
-            "method": "every sample step of the mono mix divided by the RMS step of the surrounding 40 ms; a click is a ratio above 8",
+            "method": "every sample step of the mono mix divided by the RMS step of the surrounding 40 ms; a click is a ratio above the limit: 8, or 1.25 x the largest ratio inside loop_bed.wav itself (not across its loop point) when the stem's own transients go higher",
             "largest_ratio": round(worst, 2),
+            "largest_ratio_inside_the_stem": round(stem_worst, 2) if stem_worst else None,
+            "limit": round(limit, 2),
             "clicks": int(clicks),
         },
     }
