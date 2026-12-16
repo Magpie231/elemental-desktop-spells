@@ -377,6 +377,12 @@ When `inhibited == 1`:
 | **Repeated Trigger Guard** | Round-robin selection across `onset_01..04.wav` + `±5%` micro-pitch and `±8 ms` envelope jitter | Eliminates robotic "machine-gun" repetition |
 | **Fullscreen 3D Inhibitor** | Smooth `50 ms` voice fade-out and DSP suspension (`0%` CPU) | Zero background audio leaks or CPU drain while gaming |
 
+### 5.5 Side-Button-Only Live Activation Policy (Updated Default)
+- **Live Mouse Activation:** By default, **no spell activates from freehand mouse motion alone**. Live spells ONLY activate while holding a mouse side button on `DP-1`:
+  - **Side-Back (`BTN_SIDE`):** Discrete runes (e.g., draw vertical `8` anywhere on `DP-1` -> Arcane Rift Konsole Summon).
+  - **Side-Forward (`BTN_EXTRA`):** Continuous elemental channeling & flourish triggers (Pyromancy Flame Trail + whip Ignition Burst, Aeromancy Smoke + straight Wind Slash, Hydromancy Water Stream + Crown Splash).
+- **Opt-In Freehand & Deterministic Replays:** Bare-desktop freehand triggering is disabled by default and available only when explicitly launched with `--freehand`. Synthetic QA replays (`replay_synthetic` / `spell-ctl replay`) remain unaffected.
+
 ---
 
 ## 6. Explicit Ban List (Hard Fail in QA)
