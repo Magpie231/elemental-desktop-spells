@@ -15,7 +15,7 @@ Runtime for Elemental Desktop Spells (owner: Fable 5.2). A Cargo workspace:
 
 ```sh
 cd engine
-cargo test                 # 77 tests, no compositor, GPU or sound card needed
+cargo test                 # 89 tests, no compositor, GPU or sound card needed
 cargo build --release
 target/release/spell-daemon --assets ../assets
 target/release/spell-overlay --assets ../assets
@@ -218,6 +218,8 @@ spell-ctl watch [--pointer]   print IPC traffic
 spell-ctl replay [--seed N] [--variant 1..4] [--x PX --y PX] [--height PX]
                  [--aspect R] [--duration S] [--respect-windows] [--json]
 spell-ctl replay --spell 01_fire [--seed N] [--json]
+spell-ctl replay --spell 02_wind_smoke [--seed N] [--json]
+spell-ctl element fire|wind      # which element the stance chord channels
 spell-ctl sweep [--spell S] [--from X --to X] [--duration S]
 spell-ctl cast [--x PX --y PX]
 spell-ctl reload-assets
@@ -376,3 +378,66 @@ the burst (2.00 s on the replay timeline).
 
 Not verified: how it looks in HDR on the real display (the captures are
 SDR), and the speed rule with a real mouse (the replay uses the chord).
+
+## 02_wind_smoke: Aeromancy
+
+Spell id 2. Fire and wind are two **elements** of one channelling mechanism:
+the trail rules of `fire.rs` (speed, stance chord `BTN_EXTRA`, 250 ms
+linger) light whichever element is selected, so only one of them answers the
+hand at a time. The contracts do not say how the user picks; this engine's
+choice is a daemon setting: `spell-daemon --element fire|wind` (default
+fire), `spell-ctl element NAME` at run time, `"element"` in status. A replay
+with `--spell` of the other element switches for its own duration and
+switches back when its timelines have played out. The summon (spell 0) is
+untouched: its offscreen keyframes are still bit-identical to Sprint 0's.
+
+**Wind Slash** (`spell-daemon/src/wind.rs`, pure and unit-tested). A stroke
+is the stretch of motion at or above 1800 px/s (at 2160p; scaled by the hero
+height), ending when the speed falls under 60 % of that or no sample arrives
+for 12 ms. When it ends, it is a slash if it lasted 80 to 280 ms, was
+straight (chord / path >= 0.95), the trail was channelling, and 0.75 s have
+passed since the last one. The arc is launched from the stroke's end along
+its chord, so the slash is recognised at the end of the stroke, not during
+it.
+
+Events carry `spell_id = 2` and the fire's `param1` convention: 0 is the
+smoke trail (`Sustain` / `Decay`), 1 is the slash (`CastOnset` and `Impact`
+together, `Decay` 0.85 s later; the timeline ends at 1.40 s). A slash's
+`param0` is its direction as an angle in radians (screen space, y down).
+`Cancel` cuts both. `status` has a `wind` object.
+
+**Replay** (`spell-ipc/src/windpath.rs`): a 560 px curved sweep (at 2160p)
+that ends at the top-left corner of the neighbouring window
+(`windpath::NEIGHBOUR`: x 56 %, y 48 %, 30 % x 42 % of the output), then a
+straight 440 px stroke up and to the left from 0.49 to 0.59 s. The slash
+launches at 0.60 s; the chord is released at 0.62 s.
+
+**Audio**: `assets/02_wind_smoke/audio` is a third bank with its own mixer
+(`Profile::WIND`): the gale bed loops while channelling at 0.8 gain with
+pointer pan and speed RTPCs, the slash plays onset, sub and whoosh together,
+its tail crossfades in from 0.10 to 0.85 s and everything of the slash is
+silent by 1.40 s. The inhibitor's 50 ms fade applies as for the others.
+
+**Picture** (`spell-overlay/src/aero.rs`, drawn by the fire's renderer path
+with `Frame.wind`):
+
+| Layer | From |
+| :--- | :--- |
+| Smoke ribbon | `flipbooks.smoke_ribbon` puffs laid every 84 px of travel, 6-way lit, drawn by `wind_flipbook.frag`: `flipbook_6way_body.glsl` plus a clip against the window mask, so sprites stop at a window's edge like the fluid does |
+| Mist | fluid dye injected along the path with the stream's velocity and a pair of counter-rotating swirls; vorticity confinement 26 (fire: 6), no buoyancy. Windows are solid cells of the solver, so the mist piles up against an edge and curls round a corner |
+| Wind Slash | `flipbooks.wind_slash`, rotated to the stroke, its 64 frames mapped over the 1.40 s; it travels 300 to 420 px (2160p) along the stroke; jet impulses for 90 ms and a wake with an eddy pair until 0.75 s push the mist ahead of it |
+| Slivers | 180 to 280 `flipbooks.wind_debris` particles thrown in a cone along the stroke (`particles.comp` gained a cone and direction; about a fifth are thrown back), carried by the fluid, bouncing off windows |
+| Slipstream | the composite pass refracts along `pbr_sets.wind_shear` (BC5, OpenGL Y-up, green negated), scrolled along the slash direction (`hazeDir`), 11 px at launch easing to nothing by 0.90 s |
+
+Everything fades from 0.70 s (dye half-life shortened in three steps) and
+the overlay is asleep by 2.00 s.
+
+**Backdrop windows.** The bridge now reports `keepBelow`, and a window that
+is kept below and covers the whole hero output is no longer a collider: it
+is a backdrop, and as a collider it left the fluid nowhere to be. (The QA
+backdrop of `tools/capture_composite.sh` is such a window; before this, the
+nested takes of the earlier spells ran with the whole output solid, so their
+fluid layers were absent from those takes.)
+
+**Not verified here**: the look in HDR on the real output (captures are the
+SDR path), and gestures from a real mouse (all timing comes from replays).

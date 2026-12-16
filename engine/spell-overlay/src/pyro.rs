@@ -83,6 +83,16 @@ pub struct Frame {
     pub half_life: [f32; 3],
     pub haze_px: f32,
     pub haze_scroll: f32,
+    /// Unit direction the haze scrolls along.
+    pub haze_dir: [f32; 2],
+    /// Fluid: vorticity confinement and buoyancy for this frame.
+    pub vorticity: f32,
+    pub buoyancy: f32,
+    /// Pool dynamics: coupling to the fluid (1/s) and gravity (px/s^2, down).
+    pub particle_drag: f32,
+    pub particle_gravity: f32,
+    /// The frame is 02_wind_smoke's (see `aero`).
+    pub wind: bool,
     pub opacity: f32,
     /// Nothing is left to draw and nothing is being channelled.
     pub finished: bool,
@@ -247,7 +257,8 @@ impl Pyro {
             Some(c) => 1.0 - (secs(c) / 0.15).min(1.0),
             None => 1.0,
         };
-        let mut f = Frame { opacity: fade, half_life: [0.5, 0.42, 0.26], ..Default::default() };
+        // Cinders ride the buoyant flow upward.
+        let mut f = Frame { opacity: fade, half_life: [0.5, 0.42, 0.26], haze_dir: [0.0, 1.0], vorticity: 6.0, buoyancy: 900.0, particle_drag: 3.2, particle_gravity: -170.0, ..Default::default() };
         if self.trail_first_frame_ms.is_none() && self.lit_ns != 0 {
             self.trail_first_frame_ms = Some(now.saturating_sub(self.lit_ns) as f32 * 1e-6);
         }
@@ -319,7 +330,7 @@ impl Pyro {
             let due = ((now.saturating_sub(self.last_spark_ns)) as f32 * 1e-9 * (16.0 + 44.0 * n)).floor() as u32;
             if due > 0 || self.last_spark_ns == 0 {
                 self.last_spark_ns = now;
-                f.spawn = Spawn { start: pool_head, count: due.clamp(1, 4), origin: [x, y], radii: [14.0 * k, 14.0 * k], speed: (120.0 + 260.0 * n) * k, seed: self.seed ^ (now / 1_000_000) as u32, life_scale: 0.5, size_scale: 0.26 * k, radial: 0.7 };
+                f.spawn = Spawn { start: pool_head, count: due.clamp(1, 4), origin: [x, y], radii: [14.0 * k, 14.0 * k], speed: (120.0 + 260.0 * n) * k, seed: self.seed ^ (now / 1_000_000) as u32, life_scale: 0.5, size_scale: 0.26 * k, radial: 0.7, ..Default::default() };
             }
         }
         if head_on > 0.0 {
@@ -379,7 +390,7 @@ impl Pyro {
                     if !b.spawned {
                         b.spawned = true;
                         // 220..360 cinders with kinematic energy.
-                        f.spawn = Spawn { start: pool_head, count: cinder_count(b.intensity), origin: b.origin, radii: [46.0 * k, 46.0 * k], speed: (950.0 + 500.0 * e) * k, seed: b.seed, life_scale: 0.95, size_scale: 0.55 * k, radial: 1.0 };
+                        f.spawn = Spawn { start: pool_head, count: cinder_count(b.intensity), origin: b.origin, radii: [46.0 * k, 46.0 * k], speed: (950.0 + 500.0 * e) * k, seed: b.seed, life_scale: 0.95, size_scale: 0.55 * k, radial: 1.0, ..Default::default() };
                     }
                 }
                 // Drain the grid so it is still when the burst has played out.

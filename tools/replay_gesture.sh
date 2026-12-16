@@ -3,6 +3,7 @@
 #
 #   tools/replay_gesture.sh --spell 00_konsole_summon --seed 4201 [--out-dir qa/00_konsole_summon]
 #   tools/replay_gesture.sh --spell 01_fire --seed 4301 [--out-dir qa/01_fire]
+#   tools/replay_gesture.sh --spell 02_wind_smoke --seed 4401 [--out-dir qa/02_wind_smoke]
 #       [--capture auto|wf-recorder|offscreen] [--summon] [--keep-running]
 #       [--gpu-wait SECONDS] [--allow-busy-gpu]
 #
@@ -73,6 +74,7 @@ done
 case "$spell" in
     00_konsole_summon) keys="0.0 0.2 0.5 1.0 2.0" ;;
     01_fire) keys="0.0 0.2 0.5 0.8 1.0 2.0" ;;
+    02_wind_smoke) keys="0.0 0.3 0.6 0.8 1.2 2.0" ;;
     *) die "spell '$spell' is not implemented in the engine" ;;
 esac
 case "$seed" in ''|*[!0-9]*) die "--seed must be a non-negative integer" ;; esac
@@ -454,6 +456,9 @@ ALIGN
     # fluid collision (64 % .. 94 % of the width, 18 % .. 73 % of the height).
     off_args=(--spell "$spell")
     [ "$spell" != 01_fire ] || off_args+=(--rects "$((hw * 64 / 100)),$((hh * 18 / 100)),$((hw * 30 / 100)),$((hh * 55 / 100))")
+    # 02_wind_smoke: the window whose top-left corner the sweep grazes
+    # (spell-ipc windpath::NEIGHBOUR: 56 %, 48 %, 30 % x 42 %).
+    [ "$spell" != 02_wind_smoke ] || off_args+=(--rects "$((hw * 56 / 100)),$((hh * 48 / 100)),$((hw * 30 / 100)),$((hh * 42 / 100))")
     "$bin/spell-overlay" --assets "$repo/assets" --offscreen "$work/offscreen" --size "${hw}x${hh}" --seed "$seed" "${off_args[@]}" --raw-video "$work/video.fifo" >/dev/null \
         || die "offscreen render failed: $(tail -n 5 "$work/encoder.log")"
     wait "$encoder" || die "ffmpeg could not encode capture.mp4"
@@ -477,7 +482,11 @@ ov, ov_inh = load("overlay.json"), load("overlay_inhibited.json")
 off = load("offscreen/offscreen.json")
 tick = os.sysconf("SC_CLK_TCK")
 stroke0 = replay["cast_onset_unix"] - (replay["cast_onset_ns"] - replay["stroke_start_ns"]) * 1e-9
-fire = spell == "01_fire"
+# `fire` marks the channelled spells (a trail with a cast inside its timeline);
+# `wind` the one whose cast is the Wind Slash instead of the Ignition Burst.
+wind = spell == "02_wind_smoke"
+fire = spell == "01_fire" or wind
+cast_name = "Wind Slash" if wind else "Ignition Burst"
 # Where CastOnset sits on the spell's timeline (the fire's is the Ignition Burst).
 onset_at = replay.get("burst_at_s") or 0.0
 
@@ -686,7 +695,7 @@ def pan_loop():
     r = {
         "file": "pan_loop_verify.wav",
         "what": "spell-ctl sweep: pointer moved in a straight line (eased in and out) from 10 % to 90 % of the hero output's width in 3.2 s with "
-                + ("the fire stance chord held, so the flame roar (loop_bed.wav) is channelled throughout; " if fire else "the trace bed (loop_bed.wav) held; ") +
+                + ("the stance chord held, so the gale (loop_bed.wav) is channelled throughout; " if wind else "the fire stance chord held, so the flame roar (loop_bed.wav) is channelled throughout; " if fire else "the trace bed (loop_bed.wav) held; ") +
 "recorded from spell-daemon's own PipeWire stream. Levels are measured inside the sweep only; the file runs on a little past it.",
         "sustained_s": round((b - a) / rate, 3),
         "bed_loop_wraps_during_sweep": sweep.get("bed_wraps"),
@@ -782,11 +791,17 @@ checks = {
     "inhibitor_self_test": inhibitor["pass"],
     "replay_cast": bool(replay["cast"]),
 }
-ov_fire = ov.get("fire") or {}
-if fire:
+ov_fire = ov.get("wind" if wind else "fire") or {}
+if wind:
+    ov_fire = dict(ov_fire, last_burst_onset_to_first_frame_ms=ov_fire.get("last_slash_onset_to_first_frame_ms"))
+    # SPEC 02 section 3: the slash launches at 0.60 s and everything is gone by 2.00 s.
+    checks["slash_at_0.60s"] = replay.get("burst_at_s") is not None and abs(replay["burst_at_s"] - 0.60) <= 0.02
+    budgets["slash_at_s"] = "0.60 +- 0.02"
+elif fire:
     # SPEC 01 section 3: the burst lands at 0.70 s and everything is gone by 2.00 s.
     checks["burst_at_0.70s"] = replay.get("burst_at_s") is not None and abs(replay["burst_at_s"] - 0.70) <= 0.02
     budgets["burst_at_s"] = "0.70 +- 0.02"
+if fire:
     if off.get("idle_at_s") is not None:
         checks["idle_by_2.00s"] = off["idle_at_s"] <= 2.0
         budgets["idle_by_s"] = 2.0
@@ -851,7 +866,10 @@ report = {
         "rtpc_snapshots": snaps,
     },
     "gesture": ({
-        "what": "S-curve channelling sweep with the fire stance chord (BTN_EXTRA) held, 0.00-0.65 s, then a whip-flick whose reversal sets off the Ignition Burst",
+        "what": ("curved channelling sweep with the stance chord (BTN_EXTRA) held, 0.00-0.48 s, grazing the top-left corner of the neighbouring window, "
+                 "then a straight diagonal stroke (0.49-0.59 s, about 4000 px/s at 2160p) whose end launches the Wind Slash along it") if wind else
+                "S-curve channelling sweep with the fire stance chord (BTN_EXTRA) held, 0.00-0.65 s, then a whip-flick whose reversal sets off the Ignition Burst",
+        **({"slash_direction": replay.get("slash_direction"), "neighbour_window_px": replay.get("neighbour_window_px")} if wind else {}),
         "samples": replay["samples"],
         "rate_hz": replay["rate_hz"],
         "trail_ignited_at_stroke_s": round((replay["timeline_start_ns"] - replay["stroke_start_ns"]) * 1e-9, 4),
@@ -884,7 +902,9 @@ report = {
             "rendered offscreen over black through the SDR path at a fixed 120 Hz step for the same seed; windows, the Konsole summon and HDR "
             "are not in it. The audio is what spell-daemon played during the live replay, recorded from its own PipeWire stream and anchored "
             "on its onset hit (see audio_alignment)" + ("; the window whose border catches the rim light is a stand-in rect given to the renderer "
-            "(offscreen_render.window_rects_px), drawn by nothing, so only its lit border shows." if fire else "; what sounded before CastOnset is not in the file.")
+            "(offscreen_render.window_rects_px), drawn by nothing, so only its lit border shows." if fire and not wind else
+            "; the window the smoke goes around is a stand-in rect given to the renderer (offscreen_render.window_rects_px), drawn by nothing: "
+            "it shows as the straight edges where the smoke stops." if wind else "; what sounded before CastOnset is not in the file.")
         ),
         "offscreen_render": off or None,
     },

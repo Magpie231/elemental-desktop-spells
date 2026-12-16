@@ -58,6 +58,11 @@ impl Profile {
     /// sub and the whip's accent together, the roar handing over to the
     /// crackling tail in the first 0.45 s, silence 1.30 s after the burst.
     pub const FIRE: Profile = Profile { t_whoosh: Some(0.0), t_xfade_start: 0.10, t_xfade_end: 0.45, t_end: 1.30, channel_gain: 0.8, energy: burst_energy };
+    /// 02_wind_smoke (SPEC 02 section 3), relative to the Wind Slash at
+    /// 0.60 s of the replay: onset, sub and accent together, the tail from
+    /// 0.10 s on (0.70 s) under the gale, which has handed over by 0.85 s
+    /// (1.45 s); silence 1.40 s after the slash (2.00 s).
+    pub const WIND: Profile = Profile { t_whoosh: Some(0.0), t_xfade_start: 0.10, t_xfade_end: 0.85, t_end: 1.40, channel_gain: 0.8, energy: slash_energy };
 }
 
 pub enum Cmd {
@@ -198,6 +203,11 @@ fn rift_energy(t: f64) -> f32 {
 /// The Ignition Burst: full for the first 100 ms, gone when the tail has taken over.
 fn burst_energy(t: f64) -> f32 {
     (1.0 - ((t - 0.10) / 0.35) as f32).clamp(0.0, 1.0)
+}
+
+/// The Wind Slash: the gale stays open while the arc dissolves.
+fn slash_energy(t: f64) -> f32 {
+    (1.0 - ((t - 0.20) / 0.65) as f32).clamp(0.0, 1.0)
 }
 
 pub struct Mixer {
@@ -1103,6 +1113,27 @@ pub(crate) mod tests {
         m.command(Cmd::Cancel);
         let out = render(&mut m, 0.3, inp);
         assert!(rms(&out[out.len() - 4800..], 0) == 0.0 && m.tele.silent, "a plain cancel must end in silence");
+    }
+
+    #[test]
+    fn wind_slash_sounds_under_the_gale_and_is_silent_after_1400_ms() {
+        let b = bank(|b| {
+            b.bed = tone(300.0, 2.4, 2, 0.8);
+            b.tail = tone(500.0, 1.3, 2, 0.8);
+        });
+        let mut m = Mixer::with_profile(b, SR, Profile::WIND);
+        let inp = Inputs { speed_px_s: 1200.0, x_norm: 0.5, ..Default::default() };
+        m.command(Cmd::Channel(true));
+        render(&mut m, 0.3, inp);
+        m.command(Cmd::Cast { x: 0.5, seed: 4401, intensity: 1.0, t_cmd_ns: 0 });
+        m.command(Cmd::Channel(false));
+        let out = render(&mut m, 1.6, inp);
+        // Interleaved stereo: two values per frame.
+        let at = |t: f64| (t * SR as f64) as usize * 2;
+        assert!(rms(&out[at(0.0)..at(0.05)], 0) > 0.02, "no onset");
+        assert!(rms(&out[at(0.9)..at(1.2)], 0) > 1e-3, "tail gone before 1.2 s");
+        assert!(out[at(Profile::WIND.t_end)..].iter().all(|v| *v == 0.0), "not silent 1.40 s after the slash");
+        assert!(m.tele.silent);
     }
 
     #[test]

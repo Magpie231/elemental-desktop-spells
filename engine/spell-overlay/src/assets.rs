@@ -38,7 +38,18 @@ pub struct FireAssets {
     pub haze: Image,
 }
 
+/// The 02_wind_smoke set (SPEC 02 section 4).
+pub struct WindAssets {
+    pub tier: String,
+    pub ribbon: Flipbook,
+    pub slash: Flipbook,
+    pub debris: Flipbook,
+    /// Tileable slipstream normal, BC5, OpenGL Y-up.
+    pub shear: Image,
+}
+
 pub struct Assets {
+    pub wind: Option<WindAssets>,
     /// Present when `assets/01_fire` loaded; without it only spell 0 plays.
     pub fire: Option<FireAssets>,
     pub tier: String,
@@ -114,6 +125,21 @@ impl FireAssets {
     }
 }
 
+impl WindAssets {
+    pub fn load(gpu: &Gpu, root: &Path) -> Res<WindAssets> {
+        let dir = root.join(spell_ipc::SPELL_DIRS[spell_ipc::SPELL_WIND as usize]);
+        let m = manifest(&dir)?;
+        let shear = m["pbr_sets"]["wind_shear"]["files"]["normal"].as_str().ok_or("manifest: pbr_sets.wind_shear.files.normal missing")?;
+        Ok(WindAssets {
+            tier: m["tier"].as_str().unwrap_or("?").to_string(),
+            ribbon: flipbook(gpu, &dir, &m, "smoke_ribbon")?,
+            slash: flipbook(gpu, &dir, &m, "wind_slash")?,
+            debris: flipbook(gpu, &dir, &m, "wind_debris")?,
+            shear: ktx::load(gpu, &dir.join(shear))?,
+        })
+    }
+}
+
 impl Assets {
     /// `root` is the repository's `assets/` directory. Loads every spell's set.
     pub fn load(gpu: &Gpu, root: &Path) -> Res<Assets> {
@@ -126,6 +152,13 @@ impl Assets {
                 None
             }
         };
+        let wind = match WindAssets::load(gpu, root) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!("spell-overlay: 02_wind_smoke assets not loaded, Aeromancy is off: {e}");
+                None
+            }
+        };
         let s = &m["pbr_sets"]["sigil_eight"];
         let pbr = |key: &str| -> Res<Image> {
             let file = s["files"][key].as_str().ok_or_else(|| format!("manifest: sigil_eight.files.{key} missing"))?;
@@ -133,6 +166,7 @@ impl Assets {
         };
         Ok(Assets {
             fire,
+            wind,
             tier: m["tier"].as_str().unwrap_or("?").to_string(),
             rift: flipbook(gpu, &dir, &m, "rift_vortex")?,
             embers: flipbook(gpu, &dir, &m, "spark_embers")?,
@@ -144,6 +178,11 @@ impl Assets {
     pub fn destroy(&self, gpu: &Gpu) {
         for i in self.rift.tex.iter().chain(&self.embers.tex).chain(&self.sigil.tex).chain(std::iter::once(&self.blue_noise)) {
             gpu.destroy_image(i);
+        }
+        if let Some(f) = &self.wind {
+            for i in f.ribbon.tex.iter().chain(&f.slash.tex).chain(&f.debris.tex).chain([&f.shear]) {
+                gpu.destroy_image(i);
+            }
         }
         if let Some(f) = &self.fire {
             for i in f.plume.tex.iter().chain(&f.burst.tex).chain(&f.embers.tex).chain([&f.lut, &f.haze]) {

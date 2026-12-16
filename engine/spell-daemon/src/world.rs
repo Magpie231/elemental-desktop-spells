@@ -46,6 +46,9 @@ pub struct Win {
     pub dock: bool,
     #[serde(rename = "b", default)]
     pub no_border: bool,
+    /// Kept below the other windows.
+    #[serde(rename = "k", default)]
+    pub keep_below: bool,
     #[serde(rename = "o", default)]
     pub output: String,
 }
@@ -216,6 +219,13 @@ impl World {
                 if w.fullscreen {
                     flags |= winflag::FULLSCREEN;
                 }
+                // A window kept below everything that covers the whole hero
+                // output is a backdrop (a wallpaper window), not an obstacle:
+                // as a collider it would leave the fluid nowhere to be.
+                let (hw, hh) = hero.as_ref().map(|h| (h.w * h.scale, h.h * h.scale)).unwrap_or((0.0, 0.0));
+                if w.keep_below && hw > 0.0 && x <= 0.5 && y <= 0.5 && x as f64 + w.w * scale >= hw - 0.5 && y as f64 + w.h * scale >= hh - 0.5 {
+                    flags &= !winflag::COLLIDER_ENABLED;
+                }
                 if hash == summon_target {
                     // The window still materialising must not deflect its own rift.
                     flags = (flags | winflag::SUMMON_TARGET) & !winflag::COLLIDER_ENABLED;
@@ -265,6 +275,23 @@ mod tests {
         assert_eq!(w.output_at(3840.0, 1080.0), 0);
         assert_eq!(w.output_at(6000.0, 100.0), 1);
         assert_eq!(w.output_at(10.0, 10.0), 2);
+    }
+
+    #[test]
+    fn a_backdrop_window_kept_below_is_not_a_collider() {
+        let mut w = World::new("DP-1");
+        w.update(
+            r#"{"screens":[{"n":"DP-1","x":0,"y":0,"w":1920,"h":1080,"s":1}],
+                "area":[0,0,1920,1080],
+                "wins":[{"id":"{b}","c":"backdrop","p":1,"x":0,"y":0,"w":1920,"h":1080,"k":true,"b":true,"o":"DP-1"},
+                        {"id":"{m}","c":"maximized","p":2,"x":0,"y":0,"w":1920,"h":1080,"o":"DP-1"},
+                        {"id":"{s}","c":"small-below","p":3,"x":10,"y":10,"w":400,"h":300,"k":true,"o":"DP-1"}]}"#,
+        )
+        .unwrap();
+        let r = w.rects(0);
+        assert_eq!(r[0].flags & winflag::COLLIDER_ENABLED, 0);
+        assert_ne!(r[1].flags & winflag::COLLIDER_ENABLED, 0, "an ordinary maximized window still collides");
+        assert_ne!(r[2].flags & winflag::COLLIDER_ENABLED, 0);
     }
 
     #[test]

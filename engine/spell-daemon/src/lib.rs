@@ -5,6 +5,7 @@
 
 pub mod bridge;
 pub mod fire;
+pub mod wind;
 pub mod fusion;
 pub mod gesture;
 pub mod inhibitor;

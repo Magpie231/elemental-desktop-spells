@@ -24,6 +24,18 @@ SUMMON_IFACE = "org.elementalspells.KWinSummon1"
 KEYS = (0.0, 0.2, 0.5, 1.0, 2.0)
 FIRE = "01_fire"
 FIRE_KEYS = (0.0, 0.2, 0.5, 0.8, 1.0, 2.0)
+WIND = "02_wind_smoke"
+WIND_KEYS = (0.0, 0.3, 0.6, 0.8, 1.2, 2.0)
+# The channelled spells: a trail from time zero and a cast inside the timeline.
+ELEMENTS = (FIRE, WIND)
+
+
+def neighbour_rect(spell, width, height):
+    """Where capture_composite.sh puts the neighbouring window: x, y, w, h."""
+    if spell == WIND:  # spell-ipc windpath::NEIGHBOUR
+        return width * 56 // 100, height * 48 // 100, width * 30 // 100, height * 42 // 100
+    return width * 64 // 100, height * 18 // 100, width * 30 // 100, height * 55 // 100
+
 STROKE_TO_ONSET_S = 0.79  # where the seeded gesture is recognised; only used to schedule the self-tests
 FIRE_STROKE_TO_ZERO_S = 0.02  # the trail ignites on the first replayed sample
 PORTAL_TEAR_S = 0.18  # the mixer starts the tear whoosh here (T_WHOOSH), 20 ms ahead of the picture's 0.20 s
@@ -118,7 +130,7 @@ def drive(work, repo, seed, width, height, spell):
     # Open the audio stream (a short silent-ish sweep, no cast) so that it
     # exists as a PipeWire node, then record that node and nothing else.
     subprocess.run([ctl, "sweep", "--spell", spell, "--duration", "0.3"], capture_output=True)
-    time.sleep(1.0 if spell == FIRE else 0.4)  # the fire's short trail from that sweep burns out first
+    time.sleep(1.4 if spell in ELEMENTS else 0.4)  # the short trail from that sweep burns out first
     wav = os.path.join(work, "audio.wav")
     rec_name = "spell-composite-capture-%d" % os.getpid()
     recorder = spawn(["pw-record", "-P", "{ node.name=%s node.autoconnect=false }" % rec_name, "--rate", "48000", "--channels", "2", wav], "recorder.log")
@@ -183,11 +195,14 @@ def drive(work, repo, seed, width, height, spell):
     # a click after the launch would be newer user activity than the new
     # window, and KWin's focus-stealing prevention would rightly leave the
     # focus on the clicked window.
-    click_xy = (1520, 800) if spell != FIRE else (int(width * 0.80), int(height * 0.55))
+    click_xy = (1520, 800)
+    if spell in ELEMENTS:  # well inside the neighbouring window
+        nx, ny, nw, nh = neighbour_rect(spell, width, height)
+        click_xy = (nx + nw // 2, ny + nh // 2)
     # The summon's click waits for the trace preview; the fire's for the
     # trail to be burning (the overlay maps its surface when it ignites).
-    mapped_cue, click_delay_ns = (b"TracePreview", 40_000_000) if spell != FIRE else (b"Sustain", 250_000_000)
-    lead_s = FIRE_STROKE_TO_ZERO_S if spell == FIRE else STROKE_TO_ONSET_S
+    mapped_cue, click_delay_ns = (b"TracePreview", 40_000_000) if spell not in ELEMENTS else (b"Sustain", 250_000_000)
+    lead_s = FIRE_STROKE_TO_ZERO_S if spell in ELEMENTS else STROKE_TO_ONSET_S
     click_at = None
     watch = subprocess.Popen([ctl, "watch"], stdout=subprocess.PIPE)
     procs.append(watch)
@@ -287,7 +302,7 @@ def assemble(work, out_dir, fps, spell="00_konsole_summon"):
     replay = json.load(open(os.path.join(work, "replay.json")))
     if not replay.get("cast"):
         sys.exit("composite capture: the replay did not cast")
-    fire = spell == FIRE
+    fire = spell in ELEMENTS
     cast_onset = replay["cast_onset_ns"]
     # Time zero of the take: CastOnset for the summon, the trail's ignition for the fire.
     onset = replay["timeline_start_ns"] if fire else cast_onset
@@ -355,7 +370,7 @@ def assemble(work, out_dir, fps, spell="00_konsole_summon"):
     key_dir = os.path.join(out_dir, "keyframes")
     os.makedirs(key_dir, exist_ok=True)
     stills = []
-    for k in (FIRE_KEYS if fire else KEYS):
+    for k in (WIND_KEYS if spell == WIND else FIRE_KEYS if fire else KEYS):
         i = int(np.argmin(np.abs(stamps - (onset + k * 1e9))))
         path = os.path.join(key_dir, "comp_t_%.1fs.png" % k)
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (width, height), "-i", "-", "-frames:v", "1", path],
@@ -364,7 +379,7 @@ def assemble(work, out_dir, fps, spell="00_konsole_summon"):
 
     ov = d["overlay"]
     if fire:
-        return assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, total, audio, audio_info)
+        return assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, total, audio, audio_info, spell)
     same_cast = ov.get("last_cast_onset_ns") == onset
     started = next((s for s in d["signals"] if s["signal"] == "SummonStarted"), None)
     completed = next((s for s in d["signals"] if s["signal"] == "SummonCompleted"), None)
@@ -445,13 +460,140 @@ def assemble(work, out_dir, fps, spell="00_konsole_summon"):
                       "stills": [s["t_captured_s"] for s in stills]}, indent=2))
 
 
-def assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, total, audio, audio_info):
-    """Report for the 01_fire take. Times are milliseconds after the trail ignites."""
+def assemble_wind(v):
+    """The 02_wind_smoke half of assemble_fire: `v` is its local scope."""
+    frame, at, base, replay, d, ov, of = v["frame"], v["at"], v["base"], v["replay"], v["d"], v["ov"], v["of"]
+    nx, ny, nw, nh, width, height = v["nx"], v["ny"], v["nw"], v["nh"], v["width"], v["height"]
+    rel, burst, burst_frame_ms, audio_ms, click, focus, hits = v["rel"], v["burst"], v["burst_frame_ms"], v["audio_ms"], v["click"], v["focus"], v["hits"]
+    audio, audio_info, stamps, gaps = v["audio"], v["audio_info"], v["stamps"], v["gaps"]
+    k = height / 2160.0
+
+    # Deflection, measured: how much the picture changed (mean absolute, 8 bit)
+    # in three places at the window's top-left corner: just left of its left
+    # edge, just above its top edge, and inside it. Smoke must be in the first
+    # two and never in the third: the ribbons and the arc are cut at the
+    # window, and the solver's mist cannot enter it.
+    def zones(t_s):
+        change = np.abs(frame(at(t_s)).astype(np.float32) - base).mean(axis=2)
+        g = lambda px: max(int(round(px * k)), 1)  # noqa: E731
+        left = change[ny + g(8):ny + g(300), nx - g(240):nx - g(6)]
+        above = change[ny - g(200):ny - g(6), nx + g(8):nx + g(360)]
+        inside = change[ny + g(70):ny + nh - g(20), nx + g(20):nx + nw - g(20)]
+        return {"t_s": t_s, "left_of_left_edge": round(float(left.mean()), 2), "above_top_edge": round(float(above.mean()), 2), "inside_window": round(float(inside.mean()), 3)}
+
+    deflect = [zones(t) for t in (0.3, 0.45, 0.6, 0.8, 1.0, 1.2)]
+
+    # The arc is launched along the stroke: how far ahead of the launch point
+    # (along the slash direction) the picture's changes reach, as the 99th
+    # percentile of the changed pixels, before the launch and after it.
+    sx, sy = replay["slash_origin_px"]
+    dx, dy = replay["slash_direction"]
+
+    def reach(t_s):
+        a = np.abs(frame(at(t_s)).astype(np.float32) - base).mean(axis=2)
+        ys, xs = np.nonzero(a >= 8.0)
+        if len(xs) < 50:
+            return None
+        return round(float(np.percentile((xs - sx) * dx + (ys - sy) * dy, 99)) / k, 1)
+
+    arc = {"t_0.57s": reach(0.57), "t_0.70s": reach(0.70), "t_0.80s": reach(0.80), "t_1.00s": reach(1.00)}
+    arc_gain = arc["t_0.80s"] - arc["t_0.57s"] if arc["t_0.80s"] is not None and arc["t_0.57s"] is not None else None
+
+    def lightest_dark_and_darkest_light(t_s):
+        img = frame(at(t_s)).astype(np.float32)
+        luma = img[..., 0] * 0.2126 + img[..., 1] * 0.7152 + img[..., 2] * 0.0722
+        return {"t_s": t_s, "darkest_luma_on_light_half": round(float(luma[:, : width // 2 - 8].min()), 1)}
+
+    measured = {
+        "smoke_at_the_window_corner_mean_abs_change_8bit": deflect,
+        "reach_ahead_of_launch_point_px_at_2160p": arc,
+        "light_backdrop": [lightest_dark_and_darkest_light(t) for t in (0.3, 0.45)] + [{"backdrop": 216}],
+        "mean_abs_difference_t2.0s_vs_before_8bit": v["residue"],
+    }
+    timeline = {
+        "clock": "CLOCK_MONOTONIC, milliseconds after the smoke starts streaming (the timeline's zero)",
+        "stroke_start": rel(replay["stroke_start_ns"]),
+        "trail_lit": 0.0,
+        "overlay_surface_mapped": rel(ov["last_wake_ns"]) if ov.get("last_wake_ns") else None,
+        "trail_first_frame": of.get("last_trail_onset_to_first_frame_ms"),
+        "click_sent": rel(click["sent_ns"]) if click else None,
+        "click_received_by_neighbour": rel(hits[0]["monotonic_ns"]) if hits else None,
+        "wind_slash": rel(burst),
+        "slash_first_audio_sample_rendered": round(rel(burst) + audio_ms, 2),
+        "slash_first_frame": round(rel(burst) + burst_frame_ms, 2) if burst_frame_ms is not None else None,
+        "events": [{"timeline": e["timeline"], "phase": e["phase"], "t_ms": round(e["t_rel_sec"] * 1e3, 2)} for e in replay["events"]],
+        "focus_checked": rel(focus["monotonic_ns"]) if focus else None,
+    }
+    sync = {
+        "slash_picture_minus_slash_audio_ms": round(burst_frame_ms - audio_ms, 2) if burst_frame_ms is not None else None,
+        "note": "audio time is when the mixer rendered the onset's first sample into the device callback; picture time is when the overlay submitted the first frame "
+                "that draws the arc. The PipeWire quantum and the display's scan-out come after these and are not in this capture.",
+    }
+    before = d["setup"]["active_class_before"]
+    best = lambda key: max(z[key] for z in deflect)  # noqa: E731
+    checks = {
+        "trail_lit": replay.get("timeline_start_ns") is not None,
+        "slash_at_0.60s": abs(replay["burst_at_s"] - 0.60) <= 0.03,
+        "slash_along_the_stroke": all(abs(a - b) <= 0.05 for a, b in zip(replay["slash_direction"], replay["path_slash_direction"])),
+        "overlay_mapped_before_click": bool(click and ov.get("last_wake_ns") and ov["last_wake_ns"] < click["sent_ns"]),
+        "click_reached_window_under_overlay": len(hits) == 1,
+        "overlay_never_takes_focus": bool(focus and focus["active_class"] in (before, "org.elementalspells.QaNeighbor")),
+        "slash_picture_within_25ms_of_slash_audio": sync["slash_picture_minus_slash_audio_ms"] is not None and abs(sync["slash_picture_minus_slash_audio_ms"]) <= 25.0,
+        "smoke_left_of_and_above_the_window_corner": best("left_of_left_edge") >= 4.0 and best("above_top_edge") >= 4.0,
+        "no_smoke_inside_the_window": best("inside_window") <= 1.0,
+        "arc_flies_ahead_of_the_launch_point": bool(arc_gain is not None and arc_gain >= 150.0),
+        "clean_at_2.00s": v["residue"] <= 0.25 and ov.get("state") == "asleep",
+        "audio_recorded": audio_info["recorded"],
+    }
+    out_dir, clip, fps, total, stills = v["out_dir"], v["clip"], v["fps"], v["total"], v["stills"]
+    report = {
+        "what": "one take in a nested kwin_wayland --virtual: spell-daemon, spell-overlay on a real layer-shell surface, a split light/dark backdrop, "
+                "a neighbouring window whose top-left corner the sweep grazes, and the seeded 02_wind_smoke replay (smoke sweep, slash stroke, Wind Slash)",
+        "spell": WIND,
+        "seed": d["seed"],
+        "size_px": [width, height],
+        "asset_tier": {"visual": of.get("asset_tier"), "audio": audio["tier"]},
+        "setup": d["setup"],
+        "neighbour_window_px": [nx, ny, nw, nh],
+        "checks": checks,
+        "pass": all(checks.values()),
+        "timeline_ms": timeline,
+        "sync": sync,
+        "measured_in_the_pictures": measured,
+        "not_measured": "the eddies, the slipstream lensing and the absence of dark fringes are for the eye: see keyframes comp_t_0.3s (sweep over the light half), "
+                        "comp_t_0.6s (the launch), comp_t_0.8s / comp_t_1.2s (arc, slivers and the wake at the window corner)",
+        "click_through": {
+            "method": "org_kde_kwin_fake_input pointer click while the overlay's layer surface is mapped and the smoke is streaming; the neighbouring window logs the presses it receives",
+            "global_xy": d["click_xy"],
+            "presses_received_by_neighbour": hits,
+            "overlay_input_region": "empty (set in engine/spell-overlay/src/wl.rs)",
+        },
+        "focus": {"at_ms": timeline["focus_checked"], "active_class": focus["active_class"] if focus else None, "active_class_before": before},
+        "picture": {
+            "file": os.path.relpath(clip, out_dir),
+            "fps": fps,
+            "frames": total,
+            "source_photographs": len(d["frames"]),
+            "photograph_interval_ms": {"median": round(float(np.median(gaps)), 2), "p95": round(float(np.percentile(gaps, 95)), 2), "max": round(float(gaps.max()), 2)},
+            "note": "real time, not resampled by progress: each output frame is the newest ScreenShot2 photograph taken at or before its instant. "
+                    "The nested output is SDR; the photograph rate, not the compositor, limits temporal resolution.",
+            "stills": stills,
+        },
+        "audio": audio_info,
+        "overlay": {k: ov.get(k) for k in ("gpu_frame_ms", "frame_interval_ms", "last_swapchain", "last_wake_ms")},
+    }
+    return report
+
+
+def assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, total, audio, audio_info, spell=FIRE):
+    """Report for the 01_fire or 02_wind_smoke take. Times are milliseconds after the trail lights."""
+    wind = spell == WIND
     zero, burst = replay["timeline_start_ns"], replay["cast_onset_ns"]
-    ov, of = d["overlay"], d["overlay"].get("fire") or {}
+    ov, of = d["overlay"], d["overlay"].get("wind" if wind else "fire") or {}
     rel = lambda ns: round((ns - zero) * 1e-6, 2)  # noqa: E731
-    same_burst = of.get("last_burst_onset_ns") == burst
-    burst_frame_ms = of.get("last_burst_onset_to_first_frame_ms") if same_burst else None
+    cast_key = "slash" if wind else "burst"
+    same_burst = of.get("last_%s_onset_ns" % cast_key) == burst
+    burst_frame_ms = of.get("last_%s_onset_to_first_frame_ms" % cast_key) if same_burst else None
     audio_ms = audio["last_onset_latency_ms"]
     click, focus = d["click"], d["focus_check"]
     hits = [c for c in d["neighbor_clicks"] if click and click["sent_ns"] - 5e6 <= c["monotonic_ns"] <= click["done_ns"] + 50e6]
@@ -461,7 +603,7 @@ def assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, to
 
     # --- what the pictures show, measured -------------------------------------
     # The neighbouring window: where capture_composite.sh's rule puts it.
-    nx, ny, nw, nh = width * 64 // 100, height * 18 // 100, width * 30 // 100, height * 55 // 100
+    nx, ny, nw, nh = neighbour_rect(spell, width, height)
     bx, by = (int(round(v)) for v in replay["burst_origin_px"])
     base = frame(at(-0.05)).astype(np.float32) if stamps[0] < zero else frame(0).astype(np.float32)
     warm = lambda img: img[..., 0] - img[..., 2]  # noqa: E731  red over blue
@@ -498,6 +640,12 @@ def assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, to
 
     end = frame(at(2.0)).astype(np.float32)
     residue = round(float(np.abs(end - base).mean()), 4)
+    if wind:
+        report = assemble_wind(locals())
+        json.dump(report, open(os.path.join(work, "composite_report.json"), "w"), indent=2)
+        print(json.dumps({"pass": report["pass"], "checks": report["checks"], "timeline_ms": report["timeline_ms"], "sync": report["sync"], "measured": report["measured_in_the_pictures"],
+                          "picture": {k: report["picture"][k] for k in ("frames", "source_photographs", "photograph_interval_ms")}, "stills": [s["t_captured_s"] for s in stills]}, indent=2))
+        return
     measured = {
         "rim_light_on_neighbour_border": rim,
         "window_interior_mean_abs_change_8bit": {"t_1.4s": inside_change(1.4), "t_1.7s": inside_change(1.7)},

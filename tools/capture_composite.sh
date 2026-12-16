@@ -4,6 +4,7 @@
 #
 #   tools/capture_composite.sh [--spell 00_konsole_summon] [--seed 4201]
 #   tools/capture_composite.sh --spell 01_fire [--seed 4301]
+#   tools/capture_composite.sh --spell 02_wind_smoke [--seed 4401]
 #       [--out-dir qa/<spell>] [--plugin PATH/elemental_summon.so]
 #       [--size 1920x1080]
 #
@@ -52,6 +53,8 @@ case "$size" in *x*) width=${size%x*}; height=${size#*x} ;; *) die "--size must 
 case "$spell" in
     00_konsole_summon) seed=${seed:-4201}; nb_x=$((width / 2 + 220)); nb_y=200; nb_w=460; nb_h=680 ;;
     01_fire) seed=${seed:-4301}; nb_x=$((width * 64 / 100)); nb_y=$((height * 18 / 100)); nb_w=$((width * 30 / 100)); nb_h=$((height * 55 / 100)) ;;
+    # 02_wind_smoke: the window whose top-left corner the sweep grazes (spell-ipc windpath::NEIGHBOUR).
+    02_wind_smoke) seed=${seed:-4401}; nb_x=$((width * 56 / 100)); nb_y=$((height * 48 / 100)); nb_w=$((width * 30 / 100)); nb_h=$((height * 42 / 100)) ;;
     *) die "spell '$spell' is not implemented in the engine" ;;
 esac
 case "$seed" in ''|*[!0-9]*) die "--seed must be a non-negative integer" ;; esac

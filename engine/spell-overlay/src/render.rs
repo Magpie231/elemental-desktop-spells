@@ -67,7 +67,8 @@ struct ParticlePush {
     life_scale: f32,
     size_scale: f32,
     radial: f32,
-    spare: f32,
+    cone: f32,
+    dir: [f32; 2],
 }
 
 /// One flame sprite instance (fire_sprites.vert).
@@ -142,6 +143,7 @@ struct CompositePush {
     hero: [f32; 2],
     haze_px: f32,
     haze_scroll: f32,
+    haze_dir: [f32; 2],
 }
 
 /// Rift core point light shared by every lit pass.
@@ -184,6 +186,9 @@ pub struct Spawn {
     pub size_scale: f32,
     /// 0: tangential ring ejection (rift shards), 1: radial blast (cinders).
     pub radial: f32,
+    /// > 0: thrown along `dir` within this full angle, radians (wind debris).
+    pub cone: f32,
+    pub dir: [f32; 2],
 }
 
 /// What 01_fire draws this frame.
@@ -198,6 +203,12 @@ pub struct FireDraw<'a> {
     /// Largest heat-haze displacement in px, and its scroll in tiles.
     pub haze_px: f32,
     pub haze_scroll: f32,
+    /// Unit direction the haze field scrolls along ((0, 1): it rises).
+    pub haze_dir: [f32; 2],
+    /// 02_wind_smoke instead of 01_fire: `sprites` are `smoke_ribbon`
+    /// instances, `burst` is the `wind_slash` arc, the pool holds
+    /// `wind_debris`, the dye is mist and the haze is slipstream lensing.
+    pub wind: bool,
 }
 
 /// Everything one frame needs. All positions are hero px; `dt` is seconds.
@@ -223,6 +234,9 @@ pub struct FrameDesc<'a> {
     /// Pool dynamics: coupling to the fluid (1/s) and gravity (px/s^2, down).
     pub particle_drag: f32,
     pub particle_gravity: f32,
+    /// Fluid: vorticity confinement strength and buoyancy (px/s^2 per unit heat).
+    pub vorticity: f32,
+    pub buoyancy: f32,
 }
 
 pub struct Swap {
@@ -264,6 +278,10 @@ pub struct Renderer {
     sprites: Buffer,
     rect_count: usize,
     haze: [f32; 2],
+    haze_dir: [f32; 2],
+    /// The haze normal map is the wind's shear map this frame.
+    haze_wind: bool,
+    p_wind: Pipe,
     /// The frame holds blackbody emitters: hue-preserving highlight roll-off.
     thermal: bool,
     p_fire: Pipe,
@@ -333,6 +351,8 @@ impl Renderer {
         let p_fire_smoke = gpu.graphics_pipe("fullscreen.vert", "fire_smoke.frag", &[(0, TEX), (1, TEX)], 80, SCENE_FORMAT, true)?;
         let p_rim = gpu.graphics_pipe("fire_rim.vert", "fire_rim.frag", &[(0, D::UNIFORM_BUFFER)], 64, SCENE_FORMAT, true)?;
 
+        // Smoke ribbons and the Wind Slash: the plain 6-way flipbook, instanced from the sprite list.
+        let p_wind = gpu.graphics_pipe("fire_sprites.vert", "wind_flipbook.frag", &[(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, D::STORAGE_BUFFER), (5, TEX)], 112, SCENE_FORMAT, true)?;
         let p_advect = gpu.compute_pipe("fluid_advect.comp", &[(0, TEX), (1, TEX), (2, TEX), (3, IMG), (4, IMG), (5, D::UNIFORM_BUFFER)], 32)?;
         let p_vort = gpu.compute_pipe("fluid_vorticity.comp", &[(0, TEX), (1, TEX), (2, IMG)], 8)?;
         let p_div = gpu.compute_pipe("fluid_divergence.comp", &[(0, TEX), (1, TEX), (2, IMG)], 0)?;
@@ -340,7 +360,7 @@ impl Renderer {
         let p_proj = gpu.compute_pipe("fluid_project.comp", &[(0, TEX), (1, TEX), (2, TEX), (3, IMG)], 0)?;
         let p_mask = gpu.compute_pipe("fluid_mask.comp", &[(0, IMG), (1, D::UNIFORM_BUFFER)], 12)?;
         let p_energy = gpu.compute_pipe("fluid_energy.comp", &[(0, TEX), (1, TEX), (2, D::STORAGE_BUFFER)], 4)?;
-        let p_particles = gpu.compute_pipe("particles.comp", &[(0, D::STORAGE_BUFFER), (1, TEX), (2, TEX)], 72)?;
+        let p_particles = gpu.compute_pipe("particles.comp", &[(0, D::STORAGE_BUFFER), (1, TEX), (2, TEX)], 80)?;
         let p_smoke = gpu.graphics_pipe("fullscreen.vert", "smoke.frag", &[(0, TEX)], 80, SCENE_FORMAT, true)?;
         let book = [(0, TEX), (1, TEX), (2, TEX), (3, TEX)];
         let p_rift = gpu.graphics_pipe("sprite.vert", "flipbook_6way.frag", &book, 112, SCENE_FORMAT, true)?;
@@ -380,6 +400,9 @@ impl Renderer {
             sprites,
             rect_count: 0,
             haze: [0.0; 2],
+            haze_dir: [0.0, 1.0],
+            haze_wind: false,
+            p_wind,
             thermal: false,
             p_fire,
             p_cinders,
@@ -489,7 +512,7 @@ impl Renderer {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(vk_err("swapchain view"))?;
             if !self.composite.contains_key(&chosen.format) {
-                let p = g.graphics_pipe("fullscreen.vert", "composite.frag", &[(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, TEX)], 32, chosen.format, false)?;
+                let p = g.graphics_pipe("fullscreen.vert", "composite.frag", &[(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, TEX)], 40, chosen.format, false)?;
                 self.composite.insert(chosen.format, p);
             }
             Ok(Swap { surface, swapchain, images, views, format: chosen.format, extent, hdr })
@@ -573,7 +596,7 @@ impl Renderer {
                 self.impulses.write(0, &f.impulses[..n]);
                 let keep = |half: f32| if half > 0.0 { 0.5f32.powf(f.dt / half) } else { 1.0 };
                 let (a, b) = (self.cur, 1 - self.cur);
-                let push = AdvectPush { hero, dt: f.dt, vel_keep: keep(f.half_life[0]), dye_keep: keep(f.half_life[1]), heat_keep: keep(f.half_life[2]), buoyancy: 900.0, impulses: n as i32 };
+                let push = AdvectPush { hero, dt: f.dt, vel_keep: keep(f.half_life[0]), dye_keep: keep(f.half_life[1]), heat_keep: keep(f.half_life[2]), buoyancy: f.buoyancy, impulses: n as i32 };
                 g.dispatch(
                     cmd,
                     &self.p_advect,
@@ -590,7 +613,7 @@ impl Renderer {
                     self.fh,
                 );
                 g.barrier(cmd);
-                g.dispatch(cmd, &self.p_vort, &[(0, Bind::Tex(&self.vel[b], lin, GENERAL)), (1, Bind::Tex(&self.mask, lin, GENERAL)), (2, Bind::Storage(&self.vel[a]))], &[f.dt, 6.0f32], self.fw, self.fh);
+                g.dispatch(cmd, &self.p_vort, &[(0, Bind::Tex(&self.vel[b], lin, GENERAL)), (1, Bind::Tex(&self.mask, lin, GENERAL)), (2, Bind::Storage(&self.vel[a]))], &[f.dt, f.vorticity], self.fw, self.fh);
                 g.barrier(cmd);
                 g.dispatch(cmd, &self.p_div, &[(0, Bind::Tex(&self.vel[a], lin, GENERAL)), (1, Bind::Tex(&self.mask, lin, GENERAL)), (2, Bind::Storage(&self.div))], &[0u8; 0], self.fw, self.fh);
                 g.barrier(cmd);
@@ -639,7 +662,8 @@ impl Renderer {
                     life_scale: s.life_scale,
                     size_scale: s.size_scale,
                     radial: s.radial,
-                    spare: 0.0,
+                    cone: s.cone,
+                    dir: s.dir,
                 };
                 g.bind(cmd, &self.p_particles, &[(0, Bind::Ssbo(&self.pool)), (1, Bind::Tex(&self.vel[self.cur], border, GENERAL)), (2, Bind::Tex(&self.mask, lin, GENERAL))], &push);
                 d.cmd_dispatch(cmd, POOL_SIZE.div_ceil(64), 1, 1);
@@ -655,17 +679,31 @@ impl Renderer {
             let (light_color, light_pos) = self.sprite_light(&f.light);
             // SPEC section 1 palette, scene-referred linear Rec.709.
             let smoke_albedo = [0.05, 0.04, 0.09, 0.0];
-            let fire = f.fire.as_ref().zip(self.assets.fire.as_ref());
+            let fire = f.fire.as_ref().filter(|d| !d.wind).zip(self.assets.fire.as_ref());
+            let wind = f.fire.as_ref().filter(|d| d.wind).zip(self.assets.wind.as_ref());
             // SPEC 01 palette: carbon-charcoal soot.
             let soot = [0.035, 0.030, 0.028, 0.0];
             self.haze = [0.0; 2];
+            self.haze_dir = [0.0, 1.0];
+            self.haze_wind = false;
             self.thermal = fire.is_some();
+            // SPEC 02 palette: cool alabaster-silver mist.
+            let mist = [0.76, 0.81, 0.86, 0.0];
             if let (Some((fd, fa)), true) = (fire, f.fluid) {
                 // Heat field through the blackbody LUT: up to about 2400 K.
                 let push = SmokePush { hero, density_scale: 1.3, heat_gain: 0.22, light_color, light_pos, albedo: soot, heat_color: [0.30, 0.55, 0.0, 0.0] };
                 g.bind(cmd, &self.p_fire_smoke, &[(0, Bind::Tex(&self.dye[self.cur], lin, GENERAL)), (1, Bind::Tex(&fa.lut, lin, READ))], &push);
                 d.cmd_draw(cmd, 3, 1, 0, 0);
                 self.haze = [fd.haze_px, fd.haze_scroll];
+            } else if let (Some((wd, _)), true) = (wind, f.fluid) {
+                // The solver's mist; what the slash left in the heat channel
+                // glows faintly in the condensation arc's jade.
+                let push = SmokePush { hero, density_scale: 1.25, heat_gain: 0.05, light_color, light_pos, albedo: mist, heat_color: [1.4, 4.8, 5.6, 0.0] };
+                g.bind(cmd, &self.p_smoke, &[(0, Bind::Tex(&self.dye[self.cur], lin, GENERAL))], &push);
+                d.cmd_draw(cmd, 3, 1, 0, 0);
+                self.haze = [wd.haze_px, wd.haze_scroll];
+                self.haze_dir = wd.haze_dir;
+                self.haze_wind = true;
             } else if f.fluid {
                 let push = SmokePush { hero, density_scale: 1.6, heat_gain: 1.0, light_color, light_pos, albedo: smoke_albedo, heat_color: [0.9, 3.8, 9.5, 0.0] };
                 g.bind(cmd, &self.p_smoke, &[(0, Bind::Tex(&self.dye[self.cur], lin, GENERAL))], &push);
@@ -731,6 +769,55 @@ impl Renderer {
                     d.cmd_draw(cmd, 6, POOL_SIZE, 0, 0);
                 }
             }
+            if let Some((wd, wa)) = wind {
+                let n = wd.sprites.len().min(BURST_SLOT);
+                let mut list = [FireSprite::default(); MAX_FIRE_SPRITES];
+                list[..n].copy_from_slice(&wd.sprites[..n]);
+                if let Some(b) = wd.burst {
+                    list[BURST_SLOT] = b;
+                }
+                self.sprites.write(0, &list);
+                let book = |b: &crate::assets::Flipbook, opacity: f32, gain: f32, albedo: [f32; 4]| FlipbookPush {
+                    rect: [0.0; 4],
+                    hero,
+                    rotation: 0.0,
+                    frame: 0.0,
+                    atlas: [b.cols, b.rows, b.tile_px, b.gutter_px],
+                    params: [b.frame_count, b.mv_max_px, opacity, gain],
+                    light_color,
+                    light_pos,
+                    albedo,
+                };
+                // Ribbons and the arc are cut at the window colliders (binding 5).
+                let draw = |b: &crate::assets::Flipbook, push: &FlipbookPush| {
+                    let t = &b.tex;
+                    g.bind(
+                        cmd,
+                        &self.p_wind,
+                        &[(0, Bind::Tex(&t[0], lin, READ)), (1, Bind::Tex(&t[1], lin, READ)), (2, Bind::Tex(&t[2], lin, READ)), (3, Bind::Tex(&t[3], lin, READ)), (4, Bind::Ssbo(&self.sprites)), (5, Bind::Tex(&self.mask, lin, GENERAL))],
+                        push,
+                    );
+                };
+                if n > 0 {
+                    draw(&wa.ribbon, &book(&wa.ribbon, 1.0, 0.55, mist));
+                    d.cmd_draw(cmd, 6, n as u32, 0, 0);
+                }
+                if wd.burst.is_some() {
+                    draw(&wa.slash, &book(&wa.slash, 1.0, 1.0, mist));
+                    d.cmd_draw(cmd, 6, 1, 0, BURST_SLOT as u32);
+                }
+                if f.particles {
+                    // Silver-green leaf slivers.
+                    let t = &wa.debris.tex;
+                    g.bind(
+                        cmd,
+                        &self.p_shards,
+                        &[(0, Bind::Tex(&t[0], lin, READ)), (1, Bind::Tex(&t[1], lin, READ)), (2, Bind::Tex(&t[2], lin, READ)), (3, Bind::Tex(&t[3], lin, READ)), (4, Bind::Ssbo(&self.pool))],
+                        &book(&wa.debris, f.shard_opacity, 1.0, [0.50, 0.62, 0.46, 0.0]),
+                    );
+                    d.cmd_draw(cmd, 6, POOL_SIZE, 0, 0);
+                }
+            }
             if let Some(r) = &f.rift {
                 let b = &self.assets.rift;
                 let push = FlipbookPush {
@@ -769,7 +856,7 @@ impl Renderer {
                 );
                 d.cmd_draw(cmd, 6, 1, 0, 0);
             }
-            if f.particles && fire.is_none() {
+            if f.particles && fire.is_none() && wind.is_none() {
                 let b = &self.assets.embers;
                 let push = FlipbookPush {
                     rect: [0.0; 4],
@@ -830,11 +917,16 @@ impl Renderer {
                 dither_lsb: if hdr { 1.0 / 1023.0 } else { 1.0 / 255.0 },
                 sdr: (!hdr) as i32 | (self.thermal as i32) << 1,
                 hero: [self.w as f32, self.h as f32],
-                haze_px: if self.assets.fire.is_some() { self.haze[0] } else { 0.0 },
+                haze_px: self.haze[0],
                 haze_scroll: self.haze[1],
+                haze_dir: self.haze_dir,
             };
-            // Without the fire set the haze is off and its binding is a stand-in.
-            let haze = self.assets.fire.as_ref().map(|f| &f.haze).unwrap_or(&self.assets.blue_noise);
+            // The haze is only on while its spell draws; otherwise the binding is a stand-in.
+            let haze = match (self.haze_wind, &self.assets.wind, &self.assets.fire) {
+                (true, Some(w), _) => &w.shear,
+                (false, _, Some(f)) => &f.haze,
+                _ => &self.assets.blue_noise,
+            };
             g.bind(
                 cmd,
                 &self.composite[&format],
@@ -904,7 +996,7 @@ impl Renderer {
             let image = self.gpu.image(self.w, self.h, FORMAT, vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC, 1)?;
             let buffer = self.gpu.buffer(self.w as u64 * self.h as u64 * 4, vk::BufferUsageFlags::TRANSFER_DST, true)?;
             if !self.composite.contains_key(&FORMAT) {
-                let p = self.gpu.graphics_pipe("fullscreen.vert", "composite.frag", &[(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, TEX)], 32, FORMAT, false)?;
+                let p = self.gpu.graphics_pipe("fullscreen.vert", "composite.frag", &[(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, TEX)], 40, FORMAT, false)?;
                 self.composite.insert(FORMAT, p);
             }
             self.offscreen = Some((image, buffer));

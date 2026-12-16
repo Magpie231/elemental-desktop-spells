@@ -5,7 +5,7 @@
 layout(binding = 0) uniform sampler2D scene;
 layout(binding = 1) uniform sampler2D bloom;
 layout(binding = 2) uniform sampler2D blueNoise;
-layout(binding = 3) uniform sampler2D hazeNormal; // 01_fire heat-haze normal (RG, OpenGL Y-up, tileable)
+layout(binding = 3) uniform sampler2D hazeNormal; // 01_fire heat-haze or 02_wind_smoke wind-shear normal (RG, OpenGL Y-up, tileable)
 layout(binding = 4) uniform sampler2D fluidDye;   // R density, G heat
 
 layout(push_constant) uniform Push {
@@ -15,7 +15,9 @@ layout(push_constant) uniform Push {
     int sdr;          // bit 0: tone-map to 0..1 and apply the sRGB OETF; bit 1: thermal roll-off
     vec2 heroPx;
     float hazePx;     // largest heat-haze displacement, px (0: off)
-    float hazeScroll; // normal map offset in tiles; grows with time so the field rises
+    float hazeScroll; // normal map offset in tiles; grows with time so the field moves
+    vec2 hazeDir;     // unit direction the field scrolls along: (0, 1) rises (heat haze),
+                      // the slash direction for 02_wind_smoke's slipstream lensing
 } pc;
 
 // Screen-space heat haze. The layer has no picture of the desktop behind
@@ -26,8 +28,9 @@ vec2 hazeOffset(vec2 uv) {
     float w = smoothstep(0.004, 0.25, heat);
     if (w <= 0.0) return vec2(0.0);
     vec2 world = uv * pc.heroPx;
-    vec2 n = texture(hazeNormal, world / 760.0 + vec2(0.0, pc.hazeScroll)).rg * 2.0 - 1.0;
-    n += 0.5 * (texture(hazeNormal, world / 310.0 + vec2(0.37, pc.hazeScroll * 1.7)).rg * 2.0 - 1.0);
+    vec2 across = vec2(pc.hazeDir.y, pc.hazeDir.x);
+    vec2 n = texture(hazeNormal, world / 760.0 + pc.hazeDir * pc.hazeScroll).rg * 2.0 - 1.0;
+    n += 0.5 * (texture(hazeNormal, world / 310.0 + across * 0.37 + pc.hazeDir * (pc.hazeScroll * 1.7)).rg * 2.0 - 1.0);
     // The map is OpenGL Y-up; the screen's Y runs down.
     n.y = -n.y;
     return n * (pc.hazePx * w) / pc.heroPx;

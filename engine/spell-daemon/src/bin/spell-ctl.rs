@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use spell_daemon::synth::{Figure8, Variant};
 use spell_ipc::sock::{socket_path, Conn};
 use spell_ipc::firepath::{self, FirePath};
-use spell_ipc::{buttons, ctx, inhibit, now_ns, phase, Msg, PointerSamplePayload, SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON};
+use spell_ipc::windpath::{self, WindPath};
+use spell_ipc::{buttons, ctx, inhibit, now_ns, phase, Msg, PointerSamplePayload, SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WIND};
 
 fn usage() -> ! {
     eprintln!(
@@ -18,6 +19,9 @@ fn usage() -> ! {
          \x20 replay [--seed N] [--variant 1..4] [--x PX --y PX] [--height PX]\n\
          \x20        [--aspect R] [--duration S] [--respect-windows] [--json]\n\
          \x20                            draw a deterministic 1000 Hz vertical 8 into the daemon\n\
+         \x20 replay --spell 02_wind_smoke [--seed N] [--json]\n\
+         \x20                            the 02_wind_smoke sequence: curved smoke sweep, Wind Slash at 0.60 s\n\
+         \x20 element fire|wind          what a channelled stroke conjures from now on\n\
          \x20 replay --spell 01_fire [--seed N] [--json]\n\
          \x20                            the 01_fire sequence: S-curve flame trail, whip, Ignition Burst at 0.70 s\n\
          \x20 sweep [--spell S] [--from X --to X] [--duration S]\n\
@@ -210,7 +214,8 @@ fn sweep(args: &[String], spell: u16) {
     let st = request(&c, json!({"cmd": "status", "spell": name}), |v| v["status"] == "ok");
     let (w, h) = (st["kwin"]["hero"]["w"].as_f64().unwrap_or(3840.0) as f32, st["kwin"]["hero"]["h"].as_f64().unwrap_or(2160.0) as f32);
     let wraps_before = st["audio"]["bed_wraps"].as_u64().unwrap_or(0);
-    let casts_before = st["casts"].as_u64().unwrap_or(0) + st["fire"]["bursts"].as_u64().unwrap_or(0);
+    let casts = |st: &Value| st["casts"].as_u64().unwrap_or(0) + st["fire"]["bursts"].as_u64().unwrap_or(0) + st["wind"]["slashes"].as_u64().unwrap_or(0);
+    let casts_before = casts(&st);
     let r = request(&c, json!({"cmd": "inject_replay_start", "seed": 0, "force_bare": true, "spell": name}), |v| v["reply"] == "inject_replay_start");
     if r["ok"] != true {
         eprintln!("spell-ctl: daemon refused the sweep (inhibited: {})", st["reasons"]);
@@ -220,7 +225,7 @@ fn sweep(args: &[String], spell: u16) {
     if spell == SPELL_KONSOLE_SUMMON {
         request(&c, json!({"cmd": "hold_preview", "duration": duration}), |v| v["reply"] == "hold_preview");
     }
-    let held = if spell == SPELL_FIRE { buttons::SIDE_FWD } else { 0 };
+    let held = if spell == SPELL_KONSOLE_SUMMON { 0 } else { buttons::SIDE_FWD };
     let start = now_ns() + 20_000_000;
     let n = (duration * 1000.0) as u64;
     let mut pans = Vec::new();
@@ -258,16 +263,18 @@ fn sweep(args: &[String], spell: u16) {
         "from_x_norm": from, "to_x_norm": to, "duration_s": duration, "mean_speed_px_s": (to - from).abs() * w / duration, "motion": "smootherstep (starts and ends at rest)",
         "start_ns": start, "end_ns": end, "start_unix": wall - (now_ns() - start) as f64 * 1e-9,
         "bed_wraps": st["audio"]["bed_wraps"].as_u64().unwrap_or(0) - wraps_before,
-        "casts_during_sweep": st["casts"].as_u64().unwrap_or(0) + st["fire"]["bursts"].as_u64().unwrap_or(0) - casts_before,
+        "casts_during_sweep": casts(&st) - casts_before,
         "snapshots": pans,
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }
 
-/// The 01_fire replay sequence (SPEC 01 section 3). Time zero of its
-/// timeline is the moment the trail ignites; the burst follows at 0.70 s.
-fn replay_fire(args: &[String]) {
-    let (mut seed, mut json_out) = (4301u32, false);
+/// The 01_fire and 02_wind_smoke replay sequences (their SPEC section 3).
+/// Time zero of the timeline is the moment the trail lights; the Ignition
+/// Burst follows at 0.70 s, the Wind Slash at 0.60 s.
+fn replay_element(args: &[String], spell: u16) {
+    let wind = spell == SPELL_WIND;
+    let (mut seed, mut json_out) = (if wind { 4401u32 } else { 4301 }, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -276,7 +283,7 @@ fn replay_fire(args: &[String]) {
             _ => usage(),
         }
     }
-    let name = SPELL_DIRS[SPELL_FIRE as usize];
+    let name = SPELL_DIRS[spell as usize];
     let c = connect();
     request(&c, json!({"cmd": "subscribe", "pointer": false}), |v| v["reply"] == "subscribe");
     let st = request(&c, json!({"cmd": "status", "spell": name}), |v| v["status"] == "ok");
@@ -286,14 +293,15 @@ fn replay_fire(args: &[String]) {
         eprintln!("spell-ctl: daemon refused replay (inhibited: {})", st["reasons"]);
         std::process::exit(1);
     }
-    let path = FirePath::new(w, h, seed);
-    let samples = path.samples();
+    let (fire_path, wind_path) = (FirePath::new(w, h, seed), WindPath::new(w, h, seed));
+    let samples = if wind { wind_path.samples() } else { fire_path.samples() };
+    let (rate_hz, path_end) = if wind { (wind_path.rate_hz, windpath::T_PATH_END) } else { (fire_path.rate_hz, firepath::T_PATH_END) };
     let start = now_ns() + 20_000_000;
     let mut events = Vec::new();
-    let (mut trail_t0, mut burst_t0, mut burst_at) = (None, None, [0.0f32; 2]);
+    let (mut trail_t0, mut burst_t0, mut burst_at, mut burst_angle) = (None, None, [0.0f32; 2], 0.0f32);
     let mut take = |c: &Conn, events: &mut Vec<Value>| -> bool {
         match c.recv() {
-            Ok(Some(Msg::Event(e))) if e.spell_id == SPELL_FIRE => {
+            Ok(Some(Msg::Event(e))) if e.spell_id == spell => {
                 let burst = e.param1 > 0.5;
                 if e.phase == phase::SUSTAIN && trail_t0.is_none() {
                     trail_t0 = Some(e.timestamp_ns);
@@ -301,8 +309,9 @@ fn replay_fire(args: &[String]) {
                 if e.phase == phase::CAST_ONSET && burst_t0.is_none() {
                     burst_t0 = Some(e.timestamp_ns);
                     burst_at = [e.origin_x_px, e.origin_y_px];
+                    burst_angle = e.param0;
                 }
-                events.push(json!({"phase": phase::name(e.phase), "timeline": if burst { "burst" } else { "trail" }, "timestamp_ns": e.timestamp_ns,
+                events.push(json!({"phase": phase::name(e.phase), "timeline": if !burst { "trail" } else if wind { "slash" } else { "burst" }, "timestamp_ns": e.timestamp_ns,
                     "origin_px": [e.origin_x_px, e.origin_y_px], "intensity": e.intensity, "seed": e.seed}));
                 true
             }
@@ -343,25 +352,35 @@ fn replay_fire(args: &[String]) {
     }
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
     let unix = |ns: u64| wall - (now_ns() as i64 - ns as i64) as f64 * 1e-9;
-    let apex = path.apex();
-    let out = json!({
-        "spell": name, "seed": seed, "samples": samples.len(), "rate_hz": path.rate_hz, "hero_px": [w, h],
-        "stroke_start_ns": start, "stroke_end_ns": start + (firepath::T_PATH_END * 1e9) as u64,
+    let apex = if wind { wind_path.slash_end() } else { fire_path.apex() };
+    let mut out = json!({
+        "spell": name, "seed": seed, "samples": samples.len(), "rate_hz": rate_hz, "hero_px": [w, h],
+        "stroke_start_ns": start, "stroke_end_ns": start + (path_end * 1e9) as u64,
         "timeline_start_ns": trail_t0, "timeline_start_unix": trail_t0.map(unix),
         "cast": burst_t0.is_some(), "cast_onset_ns": burst_t0, "cast_onset_unix": burst_t0.map(unix),
         "burst_at_s": burst_t0.map(|b| (b as i64 - t0 as i64) as f64 * 1e-9),
         "burst_origin_px": burst_at, "path_apex_px": [apex.0, apex.1],
         "events": events,
     });
+    if wind {
+        // `burst_*` above are the Wind Slash; these spell it out.
+        let d = wind_path.slash_dir();
+        out["slash_at_s"] = out["burst_at_s"].clone();
+        out["slash_origin_px"] = json!(burst_at);
+        out["slash_direction"] = json!([burst_angle.cos(), burst_angle.sin()]);
+        out["path_slash_direction"] = json!([d.0, d.1]);
+        out["neighbour_window_px"] = json!(wind_path.neighbour_px());
+    }
+    let cast_name = if wind { "Wind Slash" } else { "Ignition Burst" };
     if json_out {
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else if let Some(b) = out["burst_at_s"].as_f64() {
-        println!("trail lit at stroke +{:.3} s, Ignition Burst at +{b:.3} s (seed {seed})", (t0 as i64 - start as i64) as f64 * 1e-9);
+        println!("trail lit at stroke +{:.3} s, {cast_name} at +{b:.3} s (seed {seed})", (t0 as i64 - start as i64) as f64 * 1e-9);
         for e in out["events"].as_array().unwrap() {
             println!("  {:<6} {:<10} t = {:+.3} s", e["timeline"].as_str().unwrap_or("?"), e["phase"].as_str().unwrap_or("?"), e["t_rel_sec"].as_f64().unwrap_or(0.0));
         }
     } else {
-        println!("no Ignition Burst (trail lit: {})", trail_t0.is_some());
+        println!("no {cast_name} (trail lit: {})", trail_t0.is_some());
     }
     if burst_t0.is_none() {
         std::process::exit(3);
@@ -519,7 +538,14 @@ fn main() {
             println!("{}", if v["ok"] == true { "ok" } else { "failed" });
         }
         "watch" => watch(flag("--pointer")),
-        "replay" if spell == SPELL_FIRE => replay_fire(&args[1..]),
+        "replay" if spell == SPELL_FIRE || spell == SPELL_WIND => replay_element(&args[1..], spell),
+        "element" => {
+            let v = request(&connect(), json!({"cmd": "set_element", "element": args.get(1).cloned().unwrap_or_default()}), |v| v["reply"] == "set_element");
+            if v["ok"] != true {
+                usage();
+            }
+            println!("ok");
+        }
         "replay" => replay(&args[1..]),
         "sweep" => sweep(&args[1..], spell),
         "cast" => {
