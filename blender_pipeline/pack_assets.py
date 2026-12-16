@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import struct
+import imagecodecs
 from pathlib import Path
 import cv2
 import numpy as np
@@ -11,13 +13,24 @@ from scipy.ndimage import distance_transform_edt
 from textures import write
 from preview import movie
 from rift_layers import RiftLayers, plate
+from water_layers import WaterLayers, surface_maps, PEAK as WATER_PEAK
 from wind_layers import WindLayers, PEAK as WIND_PEAK
 from fire_layers import FireLayers, PEAK, haze
 
 SPELL = "00_konsole_summon"
 GUTTER = 4
-DEFAULT_SEED = {SPELL: 4201, "01_fire": 4301, "02_wind_smoke": 4401}
+DEFAULT_SEED = {
+    SPELL: 4201,
+    "01_fire": 4301,
+    "02_wind_smoke": 4401,
+    "03_water_refraction": 4501,
+}
 BOOKS = {
+    "03_water_refraction": [
+        ("water_droplets", 4),
+        ("water_stream", 8),
+        ("water_splash", 8),
+    ],
     SPELL: [("spark_embers", 4), ("rift_vortex", 8)],
     "01_fire": [("fire_embers", 4), ("fire_burst", 8), ("fire_plume", 8)],
     "02_wind_smoke": [("wind_debris", 4), ("smoke_ribbon", 8), ("wind_slash", 8)],
@@ -82,6 +95,10 @@ def flipbook(folder, out, name, grid, tile):
 
     layers = RiftLayers(size) if name == "rift_vortex" else None
     thermal = name in ("fire_plume", "fire_burst")
+    water = name in WATER_PEAK
+    if water:
+        layers = WaterLayers(name, size)
+        atlas["normal"] = np.empty((tile * grid, tile * grid, 2), "f")
     if name in ("smoke_ribbon", "wind_slash"):
         layers = WindLayers(name, size)
     if thermal:
@@ -90,7 +107,10 @@ def flipbook(folder, out, name, grid, tile):
     prev = None
     for i in range(n):
         p = read(folder, name, i + 1)
-        if thermal:
+        if water:
+            a, light, hdr, normal = layers.compose(p, i + 1)
+            put("normal", i, normal)
+        elif thermal:
             a, light, hdr, temperature = layers.compose(p, i + 1)
         else:
             a, light, hdr = layers.compose(p, i + 1) if layers else plate(p)
@@ -100,7 +120,7 @@ def flipbook(folder, out, name, grid, tile):
         for c in range(6):
             light[..., c] = cv2.GaussianBlur(light[..., c], (3, 3), 0.65)
         light = np.minimum(light, a[..., None])
-        if name in ("fire_embers", "wind_debris"):
+        if water or name in ("fire_embers", "wind_debris"):
             # Band-limit the hairline fissures at tile resolution. Normalize
             # by filtered coverage to keep silhouettes premultiplied.
             soft = cv2.GaussianBlur(a, (5, 5), 0.70)
@@ -117,7 +137,7 @@ def flipbook(folder, out, name, grid, tile):
             mv[cv2.dilate(prev, np.ones((9, 9), "u1")) < 2] = 0
             put("mv", i - 1, mv)
         prev = gray
-    peak = (PEAK | WIND_PEAK).get(name, 11.5 if name == "rift_vortex" else 8.5)
+    peak = (PEAK | WIND_PEAK | WATER_PEAK).get(name, 11.5 if name == "rift_vortex" else 8.5)
     info["hdr_peak_radiance"] = peak
     scale = float(atlas["emissive_hdr"].max())
     displacement = float(abs(atlas["mv"]).max())
@@ -131,6 +151,17 @@ def flipbook(folder, out, name, grid, tile):
         atlas["bbf_e"][..., 3] /= scale
     for key, bc in [("rlt_a", 7), ("bbf_e", 7), ("emissive_hdr", 6), ("mv", 5)]:
         save(out, name, info, key, bc, atlas.pop(key))
+    if water:
+        save(out, name, info, "normal", 5, atlas.pop("normal"))
+        # Isolated glints can move to a different endpoint in BC6H. Report
+        # the actual full-resolution peak available to the renderer.
+        data = (out / info["files"]["emissive_hdr"]).read_bytes()
+        start, length = struct.unpack_from("<QQ", data, 80)
+        info["hdr_peak_radiance"] = float(
+            imagecodecs.bcn_decode(
+                data[start : start + length], 6, shape=(tile * grid, tile * grid, 3)
+            ).max()
+        )
     return info
 
 
@@ -170,7 +201,10 @@ def pbr(folder, out, size):
     edges = abs(cv2.Laplacian(np.pad(cracks, 1, mode="wrap"), cv2.CV_32F))[1:-1, 1:-1]
     mask = np.dstack((cracks, 0.5 + (noise - 0.5) * 3.2, edges, abs(2 * u - 1)))
     burn = dict(
-        resolution_px=[size, size], albedo_color_space="linear_rec709", files={}, sha256={}
+        resolution_px=[size, size],
+        albedo_color_space="linear_rec709",
+        files={},
+        sha256={},
     )
     save(out, "", burn, "rift_burn_mask", 7, mask)
     return dict(sigil_eight=info, rift_burn_mask=burn)
@@ -225,6 +259,17 @@ def main():
     if args.only:
         if "fire_burst" in args.only:
             movie(folder, "fire_burst")
+    elif args.spell == "03_water_refraction":
+        size = 512 * factor
+        fields = read(folder, "water_surface")["Emission"]
+        if fields.shape != (size, size, 3):
+            raise ValueError("Wrong ripple resolution")
+        normal, caustics = surface_maps(fields, manifest["seed"])
+        info = dict(resolution_px=[size, size], files={}, sha256={})
+        save(out, "water", info, "ripple_normal", 5, normal)
+        save(out, "water", info, "caustics", 7, caustics)
+        manifest["pbr_sets"] = {"water_surface": info}
+        movie(folder, "water_splash")
     elif wind or fire:
         if fire:
             from gen_blackbody_lut import generate

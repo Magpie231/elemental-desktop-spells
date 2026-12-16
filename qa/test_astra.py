@@ -10,6 +10,7 @@ import unittest
 import numpy as np
 import soundfile as sf
 from verify_assets import decode, illumination, check_leaf, check_matte
+from verify_assets import check_periodic, check_water_normals, check_droplets
 from verify_audio import verify, check_body
 from gate import verified
 
@@ -40,7 +41,10 @@ class StageOne(unittest.TestCase):
         lights[..., 4] = 0.12
         lights[..., 5] = 0.015
         for name in ("spark_embers", "rift_vortex"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "front/back"):
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(ValueError, "front/back"),
+            ):
                 illumination(name, lights, alpha)
 
     def test_filter_response(self):
@@ -110,6 +114,53 @@ class Aeromancy(unittest.TestCase):
         self.assertLess(xy[0, 0, 0], 0)
         self.assertGreater(xy[0, 0, 1], 0)
         self.assertGreater(xy[..., 1].std(), xy[..., 0].std() * 2)
+
+
+class Hydromancy(unittest.TestCase):
+    def test_frozen_and_inverted_normals(self):
+        rng = np.random.default_rng(4501)
+        xy = rng.uniform(-0.6, 0.6, (4, 32, 32, 2))
+        a = np.ones(xy.shape[:-1])
+        x, y = xy.transpose(3, 0, 1, 2)
+        light = np.stack((x, -x, y, -y), axis=-1) * 0.5 + 0.5
+        check_water_normals(xy, a, light)
+        with self.assertRaisesRegex(ValueError, "Reversed tangent"):
+            check_water_normals(xy * [1, -1], a, light)
+        with self.assertRaisesRegex(ValueError, "Frozen"):
+            check_water_normals(np.repeat(xy[:1], 4, axis=0), a, light)
+
+    def test_foam_seam(self):
+        field = np.random.default_rng(4501).normal(0.4, 0.03, (128, 128))
+        check_periodic(field)
+        field[-1] = 1
+        with self.assertRaisesRegex(ValueError, "seam"):
+            check_periodic(field)
+
+    def test_droplet_satellite(self):
+        a = np.zeros((16, 32, 32))
+        a[:, 8:24, 8:24] = 0.9
+        check_droplets(a)
+        a[10, 2, 4] = 0.51
+        with self.assertRaisesRegex(ValueError, "Detached"):
+            check_droplets(a)
+
+    def test_hydrostatic_plunge(self):
+        from build_water_audio import plunge
+
+        x = plunge().ravel()
+        master, rate = sf.read("assets/03_water_refraction/audio/sub_weight.wav")
+        self.assertEqual(rate, RATE)
+        self.assertEqual(len(x), round(0.8 * RATE))
+        self.assertGreater(np.corrcoef(x, master)[0, 1], 0.9999)
+        for section, target in [(x[:3360], 61), (x[-9600:], 32)]:
+            spectrum = np.fft.rfft(section * np.hanning(len(section)), n=RATE)
+            self.assertAlmostEqual(np.argmax(abs(spectrum)), target, delta=2)
+
+    def test_brook_dropout(self):
+        x, _ = sf.read("assets/03_water_refraction/audio/loop_bed.wav")
+        x[: RATE // 8] *= 0.61
+        with self.assertRaisesRegex(ValueError, "Loop dropout"):
+            check_body(x, True)
 
 
 if __name__ == "__main__":

@@ -134,3 +134,34 @@ python3 qa/test_fire.py
 The 64-frame bakes accept `--vdb-dir` with 64 centered Z-up density volumes sorted in frame order. The slash adds a tapered Geometry Nodes profile to the wake. The packer rolls the projected camera passes together before calculating optical flow. The emission scalar is max RGB divided by the declared peak. The slipstream normal uses the same wrapped OpenGL tangent convention as heat haze. Its fine striations run along U.
 
 The approved local MMAudio path uses `MMAUDIO_DIR` and `MMAUDIO_PYTHON`. The eight dry recordings can be reused across tiers. Generate fresh video-conditioned Foley for each picture. To master from cached sources, pass `--source-dir DIR` with those nine WAV files. Pressure below 80 Hz comes from the deterministic pitch sweep alone.
+
+## Hydromancy · Sprint 3
+
+Run each tier in a fresh output directory. Review Preview before setting `tier=hero`. The liquid bake places its FLIP cache under `$out/crown`. Pass `--vdb-dir DIR` to the splash bake to relocate the cache.
+
+```sh
+set -e
+tier=preview
+out="blender_pipeline/cache/03_water_refraction/$tier"
+export OMP_NUM_THREADS=12
+for name in water_splash water_stream water_droplets water_surface
+do
+  flock /tmp/elemental-spells-gpu.lock blender -b --factory-startup -t 12 --python-exit-code 1 \
+    -P "blender_pipeline/bake_$name.py" -- --tier "$tier" --seed 4501 --out-dir "$out"
+done
+python3 blender_pipeline/pack_assets.py --spell 03_water_refraction --tier "$tier" --seed 4501 --in-dir "$out"
+mkdir -p qa/03_water_refraction
+cp "$out/water_splash_preview.mp4" qa/03_water_refraction/
+python3 audio_pipeline/build_water_audio.py --tier "$tier" --seed 4501 \
+  --video-ref qa/03_water_refraction/water_splash_preview.mp4
+python3 qa/verify_assets.py --spell 03_water_refraction
+python3 qa/verify_audio.py --spell 03_water_refraction
+python3 qa/test_astra.py
+python3 qa/test_fire.py
+```
+
+Sample each animated `normal` at the same tile coordinates as `rlt_a`. Decode XY as `2 * rg - 1` and reconstruct Z with a clamped square root. X follows world X, Y follows world Z. Convert positive Y to decreasing row numbers only when addressing top-left screen pixels. The alpha channel carries liquid coverage and spray, with the specular contribution already premultiplied. Keep the live desktop visible through the liquid. End the 64-frame sequences on their clear tile.
+
+The `water_surface` set pairs a repeating `ripple_normal` map with `caustics` at the same UV. RGBA stores focused light, height, foam and transmission thickness. The pressure field evolves on a periodic grid. Collimated light refracts through each surface normal at water IOR 1.333.
+
+The approved local MMAudio workflow uses the same environment as Aeromancy. For repeat mastering, pass `--source-dir DIR` containing the eight isolated takes from `water_prompts.py` plus `foley.wav` generated from that tier's splash clip. Only the synthesized plunge feeds the sub stem.

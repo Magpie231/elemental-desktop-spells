@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "spell_id": "03_water_refraction",
+  "tier": "preview",
+  "seed": 4501,
+  "color_space": "linear_rec709",
+  "normal_y_convention": "opengl_y_up",
+  "premultiplied_alpha": true,
+  "flipbooks": {
+    "water_droplets": {
+      "atlas_grid": {
+        "rows": 4,
+        "cols": 4
+      },
+      "tile_px": 128,
+      "gutter_px": 4,
+      "frame_count": 16,
+      "native_fps": 30.0,
+      "looping": false,
+      "files": {
+        "rlt_a": "water_droplets_rlt_a.ktx2",
+        "bbf_e": "water_droplets_bbf_e.ktx2",
+        "emissive_hdr": "water_droplets_emissive_hdr.ktx2",
+        "mv": "water_droplets_mv.ktx2",
+        "normal": "water_droplets_normal.ktx2"
+      },
+      "sha256": {
+        "water_droplets_rlt_a.ktx2": "2c941b0aa33b82e2636774aed4bd7a60fe76a01769ff014a865a79e392c985da",
+        "water_droplets_bbf_e.ktx2": "faf64a4adadf30440b6a3421e98c718228ddac7095eaea67f3ba9d1c9421dbbd",
+        "water_droplets_emissive_hdr.ktx2": "d5f82c548174172253f77ac5413eb7a93c47d32ba82c3c34cb45cf2f0cdf1792",
+        "water_droplets_mv.ktx2": "cb0f7c466788df4855d879127f1251677be7823ba9bb70b0bc09d37d9f6b00f3",
+        "water_droplets_normal.ktx2": "845c90bb6b596b6db432385f579d671c3f8bfec031931b93b8b422eaf4cb5dc9"
+      },
+      "hdr_peak_radiance": 7.47265625,
+      "mv_max_displacement_px": 13.565408706665039
+    },
+    "water_stream": {
+      "atlas_grid": {
+        "rows": 8,
+        "cols": 8
+      },
+      "tile_px": 256,
+      "gutter_px": 4,
+      "frame_count": 64,
+      "native_fps": 30.0,
+      "looping": false,
+      "files": {
+        "rlt_a": "water_stream_rlt_a.ktx2",
+        "bbf_e": "water_stream_bbf_e.ktx2",
+        "emissive_hdr": "water_stream_emissive_hdr.ktx2",
+        "mv": "water_stream_mv.ktx2",
+        "normal": "water_stream_normal.ktx2"
+      },
+      "sha256": {
+        "water_stream_rlt_a.ktx2": "4e7147a523dd5d7dcde58a2ade0d4df6722c5b9abb8fbd0e76585ccea0e440c4",
+        "water_stream_bbf_e.ktx2": "ce6c183e258dc10038d75b962df16a74841cb1b534bad6ada86c2762f3ddd3d9",
+        "water_stream_emissive_hdr.ktx2": "341ab52b3871b0c8cf8f76699853123916a59ac0b78ccd6580b380d8d9bc5e2d",
+        "water_stream_mv.ktx2": "ccdf703822ed070ed1e493560731a85ad9c3ff8fa32f8aec07eb9c89d281c0bb",
+        "water_stream_normal.ktx2": "7170b02138cc1660f8ec947cd44123acf98c741474560fb4d0dd31a5d9315a38"
+      },
+      "hdr_peak_radiance": 7.05078125,
+      "mv_max_displacement_px": 9.824477195739746
+    },
+    "water_splash": {
+      "atlas_grid": {
+        "rows": 8,
+        "cols": 8
+      },
+      "tile_px": 256,
+      "gutter_px": 4,
+      "frame_count": 64,
+      "native_fps": 30.0,
+      "looping": false,
+      "files": {
+        "rlt_a": "water_splash_rlt_a.ktx2",
+        "bbf_e": "water_splash_bbf_e.ktx2",
+        "emissive_hdr": "water_splash_emissive_hdr.ktx2",
+        "mv": "water_splash_mv.ktx2",
+        "normal": "water_splash_normal.ktx2"
+      },
+      "sha256": {
+        "water_splash_rlt_a.ktx2": "7e1b116a396f8b4a6f86ff2f66928281996fc162d48a0ca74825e446aa677a8f",
+        "water_splash_bbf_e.ktx2": "6af3dcbd98040adab251ad11b123c8b18cffbd6cfaca9d932786daea1d03b07e",
+        "water_splash_emissive_hdr.ktx2": "f823c5d247a35c40ce6797f07cee0712e512bbf93a212ca8959796a107ec2031",
+        "water_splash_mv.ktx2": "a518696f3df009601fa3859e654fbc9868dfe17d7543457a60924f2522f75c86",
+        "water_splash_normal.ktx2": "93f2505b8b2d746771ec88136e2fadc3c2ea3d72206b9dcf9416c8800d7c56f7"
+      },
+      "hdr_peak_radiance": 8.5234375,
+      "mv_max_displacement_px": 11.202698707580566
+    }
+  },
+  "audio_manifest": "audio/audio_manifest.json",
+  "common_sha256": {
+    "blue_noise_256.ktx2": "f5b384de7791a7a2b69d9e97f938cfc01226fa48732edc84c75c28cf5f5972b4"
+  },
+  "pbr_sets": {
+    "water_surface": {
+      "resolution_px": [
+        512,
+        512
+      ],
+      "files": {
+        "ripple_normal": "water_ripple_normal.ktx2",
+        "caustics": "water_caustics.ktx2"
+      },
+      "sha256": {
+        "water_ripple_normal.ktx2": "65430b870c5db82bbc956e71cc3a47220c53c7e55628b8b6df0341a7c66cc304",
+        "water_caustics.ktx2": "c3f9438b3a4857fb507b45a3d0e3f76b028187a5e32b7143b6d44e16bcdcb66f"
+      }
+    }
+  }
+}

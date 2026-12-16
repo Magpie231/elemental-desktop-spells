@@ -113,8 +113,8 @@ def composite(out, name, proc, rgb, alpha, cols):
 
     fg = linear(color.clip(0, 1)) * a
     backgrounds = ["000000", "555555", "00FF88"]
-    if name in ("smoke_ribbon", "wind_slash"):
-        check_matte(alpha, fg)
+    if name in ("smoke_ribbon", "wind_slash") or name.startswith("water_"):
+        check_matte(alpha, fg, "water" if name.startswith("water_") else "wind")
         backgrounds.append("D8D8D8")
     for bg in backgrounds:
         v = linear(np.array(list(bytes.fromhex(bg)), dtype="f") / 255)
@@ -149,8 +149,12 @@ def flipbook(folder, out, proc, name, info, n, factor):
         "Atlas geometry",
     )
     g = info["gutter_px"]
-    check(g == 4 and 0 < info["mv_max_displacement_px"] < tile / 2, "Gutter or motion scale")
-    maps = group(folder, name, info, FLIP, n * tile)
+    check(
+        g == 4 and 0 < info["mv_max_displacement_px"] < tile / 2,
+        "Gutter or motion scale",
+    )
+    water = name.startswith("water_")
+    maps = group(folder, name, info, FLIP | {"normal": 5} if water else FLIP, n * tile)
     for key, m in maps.items():
         frames = (
             m.reshape(n, tile, n, tile, -1)
@@ -161,7 +165,8 @@ def flipbook(folder, out, proc, name, info, n, factor):
             for edge in (t, t[:, ::-1]):
                 error = abs(edge[:, :g] - edge[:, g : g + 1])
                 check(
-                    error.mean() < 0.005 and error.max() < 0.12, f"{name} {key} gutter mismatch"
+                    error.mean() < 0.005 and error.max() < 0.12,
+                    f"{name} {key} gutter mismatch",
                 )
         maps[key] = frames[:, g:-g, g:-g]
     a, b, hdr, mv = [maps[k] for k in FLIP]
@@ -171,7 +176,9 @@ def flipbook(folder, out, proc, name, info, n, factor):
     fire = name.startswith("fire_")
     thermal = name in ("fire_plume", "fire_burst")
     wind = name in ("smoke_ribbon", "wind_slash", "wind_debris")
-    if wind:
+    if water:
+        verify_water_book(out, name, alpha, light, hdr, maps["normal"], n)
+    elif wind:
         verify_wind_book(name, alpha, light, hdr)
     elif fire:
         verify_fire_book(name, info, alpha, light, b[..., 3], hdr)
@@ -202,7 +209,9 @@ def flipbook(folder, out, proc, name, info, n, factor):
     print(name, "decoded peak", hdr.max(), "active flow std", flow[alpha > 0.1].std())
     tint = np.array([0.05, 0.04, 0.09] if n == 8 else [0.35, 0.58, 0.84], dtype="f")
     reflected = light.sum(axis=3, keepdims=True) * tint
-    if wind:
+    if water:
+        reflected = light.sum(axis=3, keepdims=True) * np.array([0.10, 0.40, 0.54], "f")
+    elif wind:
         reflected = light.sum(axis=3, keepdims=True) * np.array([0.19, 0.22, 0.24], "f")
     elif fire:
         # Warm front/bottom bounce under cool skylight, retaining the soot silhouette.
@@ -218,7 +227,8 @@ def flipbook(folder, out, proc, name, info, n, factor):
     speed = np.linalg.norm(flow, axis=3)
     colors = [
         cv2.cvtColor(
-            np.dstack(((a + np.pi) * 180 / np.pi, np.ones_like(a), s / 6)), cv2.COLOR_HSV2RGB
+            np.dstack(((a + np.pi) * 180 / np.pi, np.ones_like(a), s / 6)),
+            cv2.COLOR_HSV2RGB,
         )
         for a, s in zip(angle, speed)
     ]
@@ -235,6 +245,107 @@ def flipbook(folder, out, proc, name, info, n, factor):
     )
 
 
+def check_water_normals(xy, alpha, light):
+    active = alpha > 0.32
+    check(active.any() and xy[active].std() > 0.14, "Empty surface normal")
+    check(np.mean(np.sum(xy[active] ** 2, axis=1) > 1) < 0.01, "Invalid unit disk")
+    check(np.mean(np.abs(np.diff(xy, axis=0))) > 0.004, "Frozen normal flipbook")
+    # An upward-facing surface receives more Top than Bottom. This also
+    # catches a second vertical flip at the top-left texture boundary.
+    for axis in (0, 1):
+        shading = light[..., 2 * axis][active] - light[..., 2 * axis + 1][active]
+        alignment = np.corrcoef(xy[..., axis][active], shading)[0, 1]
+        print("Normal/light alignment", axis, round(alignment, 3))
+        check(alignment > 0.10, "Reversed tangent normal")
+
+
+def check_droplets(alpha):
+    for a in alpha:
+        check(cv2.connectedComponents((a > 0.5).astype("u1"))[0] == 2, "Detached droplet")
+
+
+def verify_water_book(out, name, alpha, light, hdr, normal, n):
+    lo, hi = {
+        "water_splash": (6.5, 9.5),
+        "water_stream": (5, 8),
+        "water_droplets": (6, 9),
+    }[name]
+    check(lo <= hdr.max() <= hi, "Water radiance")
+    check(
+        max(alpha[:, [0, -1]].max(), alpha[:, :, [0, -1]].max()) < 0.01,
+        "Clipped water tile",
+    )
+    xy = normal * 2 - 1
+    check_water_normals(xy, alpha, light)
+    back, front = light[alpha > 0.32, 4:6].mean(axis=0, dtype=np.float64)
+    print(name, "back/front", round(back, 4), round(front, 4))
+    check(front > back, "Reversed water lights")
+    if n == 4:
+        check_droplets(alpha)
+    else:
+        coverage = (alpha > 0.05).mean(axis=(1, 2))
+        print(name, f"peak coverage {coverage.max():.2%} at tile {coverage.argmax()}")
+        check(0.65 <= coverage.max() <= 0.82, "Water framing")
+        check(
+            alpha[-1].max() < 0.01 and hdr[-1].max() < 0.01 and abs(xy[-1]).max() < 0.01,
+            "Water fade",
+        )
+    z = np.sqrt(np.maximum(0, 1 - (xy**2).sum(axis=-1)))
+    sheet(
+        out,
+        name + "_normal",
+        [np.dstack((uv, 0.5 + 0.5 * w)) for uv, w in zip(normal, z)],
+        n,
+        144,
+    )
+
+
+def check_periodic(data):
+    for axis in (0, 1):
+        average = np.mean(abs(np.diff(data, axis=axis)))
+        seam = np.mean(abs(data.take(0, axis=axis) - data.take(-1, axis=axis)))
+        check(average > 0 and seam < 1.85 * average, "Water surface seam")
+        print(f"axis {axis} seam/interior {seam / average:.3f}")
+
+
+def verify_surface(folder, out, doc, side):
+    info = doc["pbr_sets"]["water_surface"]
+    check(info["resolution_px"] == [side, side], "Ripple dimensions")
+    maps = group(folder, "water", info, {"ripple_normal": 5, "caustics": 7}, side)
+    xy = maps["ripple_normal"] * 2 - 1
+    channels = maps["caustics"].transpose(2, 0, 1)
+    check(xy.std() > 0.035 and np.max((xy**2).sum(axis=-1)) < 1, "Flat ripple")
+    for data in [xy, *channels]:
+        check(data.std() > 0.025, "Flat water channel")
+        check_periodic(data)
+    height = channels[1]
+    for i, delta in enumerate((-np.gradient(height, axis=1), np.gradient(height, axis=0))):
+        score = np.corrcoef(xy[..., i].ravel(), delta.ravel())[0, 1]
+        print("Ripple orientation", i, round(score, 3))
+        check(score > 0.4, "Inverted ripple tangent")
+    z = np.sqrt(1 - (xy**2).sum(axis=-1))
+    normal = np.dstack((xy, z)) * 0.5 + 0.5
+    preview = (
+        channels[0][..., None] * np.array([0.50, 0.88, 1.0]) + channels[2][..., None] * 0.25
+    )
+    images = [normal, preview, *channels]
+    sheet(
+        out,
+        "water_surface",
+        [np.tile(m, (2, 2, 1) if m.ndim == 3 else (2, 2)) for m in images],
+        3,
+        512,
+        [
+            "OpenGL tangent",
+            "Caustic light + foam",
+            "R   Caustics",
+            "G   Height",
+            "B   Foam",
+            "A   Thickness",
+        ],
+    )
+
+
 def check_leaf(alpha):
     ratios = []
     for tile in alpha:
@@ -243,21 +354,35 @@ def check_leaf(alpha):
         dims = cv2.minAreaRect(cv2.findNonZero(mask))[1]
         check(min(dims) > 0, "Flat debris")
         ratios.append(max(dims) / min(dims))
-    print("Leaf aspect min/median", round(min(ratios), 2), round(float(np.median(ratios)), 2))
+    print(
+        "Leaf aspect min/median",
+        round(min(ratios), 2),
+        round(float(np.median(ratios)), 2),
+    )
     check(min(ratios) > 2.5 and np.median(ratios) > 3.5, "Short leaf")
 
 
 def verify_wind_book(name, alpha, light, hdr):
-    lo, hi = {"smoke_ribbon": (2.5, 4.5), "wind_slash": (5.5, 8.5), "wind_debris": (2, 4)}[name]
+    lo, hi = {
+        "smoke_ribbon": (2.5, 4.5),
+        "wind_slash": (5.5, 8.5),
+        "wind_debris": (2, 4),
+    }[name]
     check(lo <= hdr.max() <= hi, "Aeromancy radiance")
-    check(max(alpha[:, [0, -1]].max(), alpha[:, :, [0, -1]].max()) < 0.01, "Clipped wind tile")
+    check(
+        max(alpha[:, [0, -1]].max(), alpha[:, :, [0, -1]].max()) < 0.01,
+        "Clipped wind tile",
+    )
     if name == "wind_debris":
         check_leaf(alpha)
         illumination(name, light, alpha)
         return
     coverage = (alpha > 0.05).mean(axis=(1, 2))
     print(name, f"peak coverage {coverage.max():.2%} at tile {coverage.argmax()}")
-    check((0.68 if name == "smoke_ribbon" else 0.65) <= coverage.max() <= 0.82, "Wind framing")
+    check(
+        (0.68 if name == "smoke_ribbon" else 0.65) <= coverage.max() <= 0.82,
+        "Wind framing",
+    )
     check(alpha[-1].max() < 0.01 and hdr[-1].max() < 0.01, "Wind fade")
     dense = alpha > 0.60
     check(dense.any(), "Thin mist")
@@ -266,20 +391,23 @@ def verify_wind_book(name, alpha, light, hdr):
     check(front > back, "Reversed wind lights")
 
 
-def check_matte(alpha, foreground):
+def check_matte(alpha, foreground, medium="wind"):
     # Display-linear contribution before compositing over the light desktop.
     # Black-fringed or twice-premultiplied wisps lose their straight luminance.
     edge = (alpha > 0.025) & (alpha < 0.15)
-    check(edge.any(), "Missing translucent wind edges")
+    check(edge.any(), f"Missing translucent {medium} edges")
     luma = (foreground[edge] @ np.array([0.2126, 0.7152, 0.0722], "f")) / alpha[edge]
-    print("Wind edge straight luminance p05", round(float(np.percentile(luma, 5)), 3))
-    check(np.percentile(luma, 5) > 0.09, "Dark wind matte")
+    print(medium, "edge straight luminance p05", round(float(np.percentile(luma, 5)), 3))
+    check(np.percentile(luma, 5) > 0.09, f"Dark {medium} matte")
 
 
 def verify_fire_book(name, info, alpha, light, temp, hdr):
     lo, hi = {"fire_plume": (12, 15), "fire_burst": (14, 16), "fire_embers": (10, 12)}[name]
     check(lo <= hdr.max() <= hi, "Fire radiance")
-    check(max(alpha[:, [0, -1]].max(), alpha[:, :, [0, -1]].max()) < 0.01, "Clipped fire tile")
+    check(
+        max(alpha[:, [0, -1]].max(), alpha[:, :, [0, -1]].max()) < 0.01,
+        "Clipped fire tile",
+    )
     if name == "fire_embers":
         illumination(name, light, alpha)
         return
@@ -290,7 +418,8 @@ def verify_fire_book(name, info, alpha, light, temp, hdr):
     check(low <= coverage.max() <= high, "Volume framing")
     check(info["temperature_kelvin_range"] == [800, 6500], "Temperature scale")
     check(
-        temp.max() > 0.5 and np.mean(temp[hdr.max(axis=3) > 3]) > 0.15, "Cold or missing flame"
+        temp.max() > 0.5 and np.mean(temp[hdr.max(axis=3) > 3]) > 0.15,
+        "Cold or missing flame",
     )
     check((hdr.max(axis=3)[temp < 0.01] > 1).mean() < 0.001, "Heat/emission mismatch")
     dense = alpha > 0.75
@@ -309,11 +438,18 @@ def verify_fire_book(name, info, alpha, light, temp, hdr):
 def verify_fire_maps(folder, out, doc, proc, side):
     lut = doc["lut"]["blackbody_lut"]
     check(
-        lut["resolution_px"] == [256, 4] and lut["kelvin_range"] == [800, 6500], "Thermal LUT"
+        lut["resolution_px"] == [256, 4] and lut["kelvin_range"] == [800, 6500],
+        "Thermal LUT",
     )
     ramp = group(folder, "blackbody_lut", lut, {"blackbody_lut": 6}, (256, 4))["blackbody_lut"]
-    check(np.max(np.ptp(ramp, axis=0)) < 0.1 and ramp[0, 0].max() < 0.05, "LUT replication")
-    check(ramp[0, 32, 0] > 3 * ramp[0, 32, 1] and ramp[0, -1].min() > 14, "Thermal endpoints")
+    check(
+        np.max(np.ptp(ramp, axis=0)) < 0.1 and ramp[0, 0].max() < 0.05,
+        "LUT replication",
+    )
+    check(
+        ramp[0, 32, 0] > 3 * ramp[0, 32, 1] and ramp[0, -1].min() > 14,
+        "Thermal endpoints",
+    )
     check(np.all(np.diff(ramp[0, :, 0]) > -0.15), "Inverted LUT")
     color = ramp[0].copy()
     proc.applyRGB(color)
@@ -365,6 +501,20 @@ def main():
     noise = folder.parent / "common/blue_noise_256.ktx2"
     noise_spectrum(decode(verified(noise, doc["common_sha256"][noise.name]), 0, 256))
     factor = 2 if doc["tier"] == "hero" else 1
+    if doc["spell_id"] == "03_water_refraction":
+        for name, n in [
+            ("water_droplets", 4),
+            ("water_stream", 8),
+            ("water_splash", 8),
+        ]:
+            flipbook(folder, out, proc, name, doc["flipbooks"][name], n, factor)
+        verify_surface(folder, out, doc, 512 * factor)
+        files = {
+            k for s in ("flipbooks", "pbr_sets") for v in doc[s].values() for k in v["sha256"]
+        }
+        check(files == {p.name for p in folder.glob("*.ktx2")}, "Unindexed water texture")
+        print("PASS assets")
+        return
     if doc["spell_id"] == "02_wind_smoke":
         for name, n in [("wind_debris", 4), ("wind_slash", 8), ("smoke_ribbon", 8)]:
             flipbook(folder, out, proc, name, doc["flipbooks"][name], n, factor)

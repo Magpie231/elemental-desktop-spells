@@ -13,7 +13,8 @@ from rift_layers import RiftLayers
 def movie(folder, name="rift_vortex"):
     fire = name == "fire_burst"
     wind = name == "wind_slash"
-    path = folder / (f"{name}_preview.mp4" if fire or wind else "rift_preview.mp4")
+    water = name == "water_splash"
+    path = folder / (f"{name}_preview.mp4" if fire or wind or water else "rift_preview.mp4")
     cmd = [
         "ffmpeg",
         "-loglevel",
@@ -46,7 +47,11 @@ def movie(folder, name="rift_vortex"):
             passes = {k: v.pixels.astype("f") for p in f.parts for k, v in p.channels.items()}
             if layers is None:
                 size = len(passes["Bake.Combined"])
-                if wind:
+                if water:
+                    from water_layers import WaterLayers
+
+                    layers = WaterLayers(name, size)
+                elif wind:
                     from wind_layers import WindLayers
 
                     layers = WindLayers(name, size)
@@ -61,6 +66,8 @@ def movie(folder, name="rift_vortex"):
             tint = [0.145, 0.076, 0.035] if fire else [0.055, 0.042, 0.105]
             if wind:
                 tint = [0.19, 0.22, 0.24]
+            if water:
+                tint = [0.10, 0.40, 0.54]
             rgb = hdr + light.sum(axis=2, keepdims=True) * tint
             rgb = cv2.resize(np.maximum(rgb, 0.0), (384, 384), interpolation=cv2.INTER_AREA)
             ff.stdin.write((255 * (rgb / (1 + rgb)) ** (1 / 2.2)).astype("uint8").tobytes())

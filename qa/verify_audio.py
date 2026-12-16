@@ -87,7 +87,10 @@ def verify(path, entry, fire=False):
             "Sub band/phase",
         )
     else:
-        check(low < 0.01 and power[freq < 80].sum() < 0.002, role + " excessive sub content")
+        check(
+            low < 0.01 and power[freq < 80].sum() < 0.002,
+            role + " excessive sub content",
+        )
     if role.startswith("onset"):
         check(
             attack(x) <= 5
@@ -130,6 +133,21 @@ def main():
     fire = doc["spell_id"] == "01_fire"
     title = "Pyromancy" if fire else "Arcane Rift"
     wind = doc["spell_id"] == "02_wind_smoke"
+    water = doc["spell_id"] == "03_water_refraction"
+    if water:
+        title = "Hydromancy"
+        check(len(hits) == 4, "Four splash variants required")
+        for role, duration in [
+            ("sub_weight", 0.80),
+            ("loop_bed", 2.40),
+            ("tail_decay", 1.35),
+            ("accent_whoosh", 0.35),
+        ]:
+            check(abs(stems[role]["duration_sec"] - duration) < 0.001, role + " duration")
+        check(
+            all(abs(hit["duration_sec"] - 0.42) < 0.001 for hit in hits),
+            "Splash duration",
+        )
     if wind:
         title = "Aeromancy"
         check(len(hits) == 4, "Four cleave variants required")
@@ -140,7 +158,10 @@ def main():
             ("accent_whoosh", 0.35),
         ]:
             check(abs(stems[role]["duration_sec"] - duration) < 0.001, role + " duration")
-        check(all(abs(hit["duration_sec"] - 0.40) < 0.001 for hit in hits), "Cleave duration")
+        check(
+            all(abs(hit["duration_sec"] - 0.40) < 0.001 for hit in hits),
+            "Cleave duration",
+        )
     if fire:
         check(len(hits) == 4, "Four ignition variants required")
         check(abs(stems["sub_weight"]["duration_sec"] - 0.90) < 0.001, "Furnace duration")
@@ -165,7 +186,7 @@ def main():
     )
     for (role, entry), (wave, spec) in zip(entries.items(), axes):
         check(entry["file"] == role + ".wav", role + " filename")
-        x = verify(folder / entry["file"], entry, fire or wind)
+        x = verify(folder / entry["file"], entry, fire or wind or water)
         if role == "loop_bed":
             sustain, ax = plt.subplots(figsize=(10, 3.6), layout="constrained")
             for band, levels in loop_levels(x).items():
@@ -193,7 +214,13 @@ def main():
         wave.set(xlim=(0, t[-1]), ylim=(-1, 1))
         f, t, z = signal.stft(x.mean(axis=1), RATE, nperseg=3072, noverlap=2880)
         spec.pcolormesh(
-            t, f, 20 * np.log10(abs(z) + 1e-8), vmin=-85, vmax=-10, cmap="magma", shading="auto"
+            t,
+            f,
+            20 * np.log10(abs(z) + 1e-8),
+            vmin=-85,
+            vmax=-10,
+            cmap="magma",
+            shading="auto",
         )
         spec.set(yscale="log", ylim=(20, 20000), ylabel="Hz")
         spec.axhline(100, lw=0.8, ls="--", color="cyan")

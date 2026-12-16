@@ -47,6 +47,8 @@ def run(args):
         from fire_prompts import PROMPTS as prompts
     elif args.spell == "02_wind_smoke":
         from wind_prompts import PROMPTS as prompts
+    elif args.spell == "03_water_refraction":
+        from water_prompts import PROMPTS as prompts
     for index, (role, prompt) in enumerate(prompts.items()):
         if args.dry_only and role == "foley":
             continue
@@ -89,7 +91,12 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, required=True)
     p.add_argument(
         "--spell",
-        choices=["00_konsole_summon", "01_fire", "02_wind_smoke"],
+        choices=[
+            "00_konsole_summon",
+            "01_fire",
+            "02_wind_smoke",
+            "03_water_refraction",
+        ],
         default="00_konsole_summon",
     )
     roles = p.add_mutually_exclusive_group()
