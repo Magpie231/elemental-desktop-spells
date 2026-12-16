@@ -51,6 +51,21 @@ and stays external because it depends on the installed KWin ABI.
 ./Elemental-Desktop-Spells-x86_64.AppImage --desktop --element confluence
 ```
 
+### Switch spells with the mouse
+
+**Hold the mouse-wheel button** on the main display to open the radial
+menu. Move toward **Fire ↑**, **Water →**, **Wind ↓** or **Confluence ←**
+and release to select. A diamond marks the current spell. Release over the
+center to cancel. Near a screen edge the wheel shifts inward to stay visible.
+
+![Spell wheel with Confluence active and Water highlighted](qa/assembly/spell-wheel.png)
+
+Selection never casts. Switching to another element clears an existing
+orbit. The overlay stays click-through, so apps beneath the wheel may
+still paste, open a link or perform their usual middle-click action.
+
+### Cast the selected spell
+
 * Tap **Side Forward** to start Confluence. Release it and move the pointer.
   Fire enters first, then water, then wind. **Right click** to collapse
   the orbit. The effect remains click-through, so the underlying application
@@ -63,7 +78,7 @@ and stays external because it depends on the installed KWin ABI.
 * The default display is DP-1. Set `--hero NAME` to change it.
   Stop with Ctrl+C. Avoid running a second copy of the daemon.
 
-Use another terminal to switch spells or cancel an orbit.
+You can also switch spells, cancel an orbit or check status from another terminal.
 
 ```sh
 ./Elemental-Desktop-Spells-x86_64.AppImage --ctl element water

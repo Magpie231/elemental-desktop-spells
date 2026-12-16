@@ -12,6 +12,31 @@ void near(float got, float expected) {
         std::abort();
     }
 }
+void wheel() {
+    float radius[704], diagonal[704];
+    for (float y : {-175.75f, 0.f, 39.25f, 175.75f}) {
+        wheel_geometry(radius, diagonal, 704, -175.75f, y);
+        for (int i = 0; i < 704; i++) {
+            float x = -175.75f + .5f * i;
+            near(radius[i], std::sqrt(x * x + y * y));
+            near(diagonal[i], .70710678f * (std::abs(x) - std::abs(y)));
+        }
+    }
+    constexpr int size = 1280 * 720 * 4, center = 4 * (360 * 1280 + 640);
+    std::vector<uint8_t> idle(size), hover(size);
+    assert(elemental_wheel(idle.data(), false, 12, 2, 640, 360, 4, 0, 1));
+    assert(elemental_wheel(hover.data(), false, 12, 2, 640, 360, 4, 3, 1));
+    assert(idle[center + 3] > 160 && !idle[3] && !idle.back());
+    assert(hover[center + 4 * 68] > idle[center + 4 * 68]);
+    std::vector<uint16_t> hdr(size);
+    for (int x : {0, 1280}) {
+        for (int y : {0, 720}) {
+            assert(elemental_wheel(hdr.data(), true, 12, 2, x, y, 1, 2, 1));
+            int hub = (y ? 544 : 176) * 1280 + (x ? 1104 : 176);
+            assert(hdr[4 * hub + 3] && !hdr[3] && !hdr.back() && !hdr[center + 3]);
+        }
+    }
+}
 void injection() {
     Cell src{{2, -4}, 1.8f, .3f};
     Cell row[11];
@@ -216,6 +241,7 @@ void elements() {
 }
 } // namespace
 int main() {
+    wheel();
     injection();
     pressure();
     advection();
@@ -224,5 +250,5 @@ int main() {
     playback();
     optics();
     elements();
-    std::puts("All eleven assembly kernels, palette, replay and alpha checks passed.");
+    std::puts("All twelve assembly kernels, palette, replay and alpha checks passed.");
 }

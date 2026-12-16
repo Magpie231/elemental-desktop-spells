@@ -1,10 +1,10 @@
 # engine/
 
-## Unified assembly runtime · v0.2.0
+## Unified assembly runtime · v0.2.1
 
 `spell-overlay` now uses [the assembly renderer](../blender_pipeline/pyre_asm/README.md)
-by default. The Rust client owns the Wayland surface, subscribes only during
-casts and destroys the surface at idle. The new HDR path blits the shared
+by default. The Rust client owns the Wayland surface, subscribes to pointer data during
+casts and wheel selection and destroys the surface at idle. The new HDR path blits the shared
 renderer’s premultiplied FP16 image through Vulkan. Its fallback uses three
 Wayland SHM buffers with wp_viewporter. The old Vulkan rift renderer remains
 available with `--legacy` and in its original `--offscreen` test harness.
@@ -18,8 +18,12 @@ by `spell-overlay/build.rs`. Build the standalone player with
 
 Live defaults use Side Back for the Konsole eight and Side Forward for
 `--element fire|water|wind|confluence`. Bare-desktop gestures are opt-in
-with `--freehand`. The new `spell-ctl element NAME` command changes the
-active element. `spell-ctl cancel` clears Confluence. See the
+with `--freehand`. Hold the middle mouse button on the hero display to open
+the spell wheel. The daemon computes selection on release and sends
+`spell_wheel` controls to the assembly overlay, including while it sleeps.
+The wheel takes over the surface while held. Returning to the center keeps
+the current element and any latched orbit. Inhibition and loss of the input
+device dismiss the wheel. `spell-ctl element NAME` also changes the element. `spell-ctl cancel` clears Confluence. See the
 [release guide](../README.md) for controls and limitations.
 
 ## Original runtime reference

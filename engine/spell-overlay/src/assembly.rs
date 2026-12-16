@@ -6,12 +6,27 @@ use spell_ipc::{now_ns, phase, sock, Msg, SPELL_CONFLUENCE, SPELL_KONSOLE_SUMMON
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 extern "C" {
+    fn elemental_wheel(dst: *mut c_void, hdr: bool, peak: f32, white: f32, x: f32, y: f32, current: i32, hover: i32, seconds: f32) -> bool;
     fn elemental_create() -> *mut c_void;
     fn elemental_destroy(p: *mut c_void);
     fn elemental_reset(p: *mut c_void, spell: u32, seed: u32);
     fn elemental_step(p: *mut c_void, x: f32, y: f32, held: bool, ignite: bool) -> bool;
     fn elemental_present(p: *mut c_void, canvas: *mut u8) -> bool;
     fn elemental_hdr(p: *mut c_void, canvas: *mut u16, peak: f32, white: f32) -> bool;
+}
+#[derive(serde::Deserialize)]
+struct Wheel {
+    center: [f32; 2],
+    current: i32,
+    hover: Option<i32>,
+}
+impl Wheel {
+    fn draw(&self, dst: *mut c_void, hdr: bool, peak: f32, white: f32, now: u64) -> bool {
+        // The angular rates are 0.15 and 0.24 radians/s. Their shared
+        // period keeps the f32 animation clock precise after days of uptime.
+        let t = ((now as f64 * 1e-9) % (std::f64::consts::TAU / 0.03)) as f32;
+        unsafe { elemental_wheel(dst, hdr, peak, white, self.center[0], self.center[1], self.current, self.hover.unwrap_or(0), t) }
+    }
 }
 struct Simulation(*mut c_void);
 impl Drop for Simulation {
@@ -50,6 +65,7 @@ pub fn run(args: &Args) -> Result<(), String> {
             let _ = c.send(&Msg::Control(json!({"cmd":"subscribe","pointer":on}).to_string()), 0);
         }
     };
+    let mut wheel: Option<Wheel> = None;
     let mut current = None;
     let mut pointer = [0., 0.];
     let (mut held, mut active, mut inhibited) = (false, false, false);
@@ -96,11 +112,22 @@ pub fn run(args: &Args) -> Result<(), String> {
                 inhibited = value;
                 telemetry = true;
             }
-            if std::mem::take(&mut rx.disconnected) {
-                stop = true;
+            for text in rx.controls.drain(..) {
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                match value["cmd"].as_str() {
+                    Some("dump_telemetry") => telemetry = true,
+                    Some("spell_wheel") => {
+                        wheel = serde_json::from_value(value).ok();
+                        telemetry = true;
+                    }
+                    _ => {}
+                }
             }
-            if rx.controls.drain(..).any(|c| c.contains("dump_telemetry")) {
-                telemetry = true;
+            if std::mem::take(&mut rx.disconnected) {
+                wheel = None;
+                stop = true;
             }
             std::mem::take(&mut rx.events)
         };
@@ -159,14 +186,18 @@ pub fn run(args: &Args) -> Result<(), String> {
                 telemetry = true;
             }
         }
-        if inhibited || stop || (active && wl.closed()) {
+        if inhibited || (active && wl.closed()) {
+            wheel = None;
+            stop = true;
+        }
+        if stop {
             current = None;
             trace_until = 0;
             held = false;
             hit = None;
             tail = 0;
         }
-        if active && tail == 0 {
+        if active && tail == 0 && wheel.is_none() {
             hdr.take();
             wl.hide();
             active = false;
@@ -174,7 +205,7 @@ pub fn run(args: &Args) -> Result<(), String> {
             subscribe(false);
             telemetry = true;
         }
-        if !active && tail > 0 {
+        if !active && (tail > 0 || wheel.is_some()) {
             if let Some(g) = use_gpu {
                 let (d, s, i) = wl.show()?;
                 info = i;
@@ -199,6 +230,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         }
         if telemetry {
             let stats = json!({"renderer":"assembly","state":if active{"awake"}else{"asleep"},
+                "wheel":wheel.as_ref().map(|w|json!({"hover":w.hover,"current":w.current,"center":w.center})),
                 "inhibited":inhibited,"frames":frames,"casts":casts,"spell":current,
                 "output_px":[info.w,info.h],"hdr":hdr.is_some(),"render_px":[1280,720]});
             let _ = std::fs::write(sock::runtime_dir().join("overlay_telemetry.json"), stats.to_string());
@@ -208,6 +240,11 @@ pub fn run(args: &Args) -> Result<(), String> {
             continue;
         }
         next = next.max(now.saturating_sub(2 * STEP));
+        // The menu owns the presentation slot. Pause the simulation without
+        // aging a latched orbit or injecting cursor motion into its wake.
+        if wheel.is_some() {
+            next = now + STEP;
+        }
         while next <= now && tail > 0 {
             let stroke = held || now < trace_until;
             let ignite = hit.is_some();
@@ -225,7 +262,10 @@ pub fn run(args: &Args) -> Result<(), String> {
             next += STEP;
         }
         if let Some(view) = &hdr {
-            if let Err(e) = view.present(|dst| unsafe { elemental_hdr(sim.0, dst, peak, white) }) {
+            if let Err(e) = view.present(|dst| match &wheel {
+                Some(w) => w.draw(dst.cast(), true, peak, white, now),
+                None => unsafe { elemental_hdr(sim.0, dst, peak, white) },
+            }) {
                 eprintln!("spell-overlay: {e}, falling back to SDR");
                 hdr.take();
                 wl.hide();
@@ -234,7 +274,13 @@ pub fn run(args: &Args) -> Result<(), String> {
                 continue;
             }
         } else {
-            wl.present(|buf| buf.len() >= 1280 * 720 * 4 && unsafe { elemental_present(sim.0, buf.as_mut_ptr()) })?;
+            wl.present(|buf| {
+                buf.len() >= 1280 * 720 * 4
+                    && match &wheel {
+                        Some(w) => w.draw(buf.as_mut_ptr().cast(), false, peak, white, now),
+                        None => unsafe { elemental_present(sim.0, buf.as_mut_ptr()) },
+                    }
+            })?;
         }
         frames += 1;
     }

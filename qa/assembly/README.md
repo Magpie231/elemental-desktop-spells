@@ -1,4 +1,4 @@
-# Assembly release checks · 0.2.0
+# Assembly release checks · 0.2.1
 
 The release combines the shared Pyre renderer, the committed gesture and
 audio work from the fire and wind branches, the mastered water audio and
@@ -38,10 +38,16 @@ and AAC. It writes the five-spell showcase and Confluence short to `build/`.
 
 ## Results
 
-* All eleven assembly routines passed numerical checks. Tests exercise replay
+* The [wheel preview](spell-wheel.png) shows Water highlighted while
+  Confluence is selected. A synthetic middle-button hold wakes the overlay.
+  The test checks all four directions, selection only on release, center
+  cancellation, zero casts from selection, switching out of a latched orbit
+  and pausing with the wheel open. Native tests cover edge placement and
+  transparent pixels in SDR and FP16.
+* All twelve assembly routines passed numerical checks. Tests exercise replay
   reset, out-of-frame inputs, extended orbit, a single collapse, highlights
   above SDR white and complete alpha decay for each spell.
-* 80 Rust tests passed. The separately selected gesture calibration also passed.
+* 82 Rust tests passed. The separately selected gesture calibration also passed.
 * The packaged app replayed all five casts on a virtual 3840×2160 KWin output.
   The default run selected FP16 scRGB. A second run forced SDR. The simulation
   and shading were 1280×720. The tests check advancing frames, thumb release,
@@ -49,7 +55,7 @@ and AAC. It writes the five-spell showcase and Confluence short to `build/`.
   resume and socket cleanup. A real Konsole process wrote the marker and
   the four audio banks loaded with active callbacks.
 * The AppImage ran through FUSE and extraction. Its exported orbit still
-  matched the reference PNG. Both 1080p60 MP4s decoded fully with stereo
+  matched the reference PNG. Both v0.2.0 1080p60 MP4s decoded fully with stereo
   audio. The showcase lasts 26 seconds and the Confluence short lasts eight.
 
 This is a nested compositor and numerical test. Physical HDR calibration,

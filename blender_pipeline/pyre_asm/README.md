@@ -10,6 +10,9 @@ release. [The player guide](../../README.md) covers the five modes and
   slope-dependent water highlights and a nonlinear rift discharge.
 * [confluence.S](confluence.S) shades sphere chords, filaments and luminous
   rims with AVX2, then supplies the common half-float scRGB conversion.
+* [wheel.S](wheel.S) computes radial and diagonal distances eight samples
+  at a time. [wheel.cpp](wheel.cpp) draws the live selector at twice the
+  reference resolution on each axis and resolves to SDR or FP16 scRGB.
 * [bridge.cpp](bridge.cpp) exposes a single-owner C ABI for the Wayland client.
   The renderer is CPU-based. Vulkan presents the HDR output.
 
@@ -17,7 +20,7 @@ release. [The player guide](../../README.md) covers the five modes and
 Confluence’s interactive orbit waits indefinitely for a right press.
 Its 480-frame offline take triggers collapse at frame 158, with impact
 20 ticks later. Other takes are 270 frames long. Use `--frame N` to
-sample the same seeded trajectory. `make test` covers all eleven kernels,
+sample the same seeded trajectory. `make test` covers all twelve kernels,
 the three-body latch, color checks, deterministic reset and idle alpha.
 
 ## Pyre · Spell 01

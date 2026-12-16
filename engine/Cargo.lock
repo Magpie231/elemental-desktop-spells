@@ -1172,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "spell-audio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cpal",
  "hound",
@@ -1183,7 +1183,7 @@ dependencies = [
 
 [[package]]
 name = "spell-daemon"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "serde",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "spell-ipc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "libc",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "spell-overlay"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ash",
  "bytemuck",

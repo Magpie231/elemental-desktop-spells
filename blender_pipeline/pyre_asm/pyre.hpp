@@ -31,6 +31,8 @@ struct Composite {
 static_assert(sizeof(Composite) == 16);
 enum class Spell { Rift, Fire, Wind, Water, Confluence };
 extern "C" {
+void wheel_geometry(float*, float*, int, float, float);
+bool elemental_wheel(void*, bool, float, float, float, float, int, int, float) noexcept;
 void orb_layers(const float*, const float*, float*, float*, float*, int);
 void scene_half(const Composite*, uint16_t*, int, float, float);
 using Optics = void(const float*, const float*, const float*, float*, float*, float*, int);

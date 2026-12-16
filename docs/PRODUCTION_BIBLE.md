@@ -1,6 +1,6 @@
 # Elemental Desktop Spells — Production Bible
 
-## Assembly VFX standard · v0.2.0
+## Assembly VFX standard · v0.2.1
 
 The project owner selected the hand-written assembly Pyre treatment over all
 earlier fire passes after comparing the rendered effects. Its rolling front,
@@ -28,6 +28,10 @@ The numbered Sprint 0 requirements below remain historical references for
 that pipeline, including its ownership, asset gates and frame budgets.
 The assembly player uses monotonic elapsed time and fixed 1/60 s substeps.
 The audio manifests, IPC, inhibitor and side-button policy remain in use.
+Holding the middle button on the hero display opens the live selector.
+Point up for fire, right for water, down for wind or left for Confluence.
+Release to select or return to the center to cancel. The selector stays
+click-through and never casts. Side Back still invokes the Konsole gesture.
 Confluence latches with Side Forward and a fresh right-button press fuses
 the three bodies. See [the roadmap](ROADMAP.md) and [release checks](../qa/assembly/README.md).
 

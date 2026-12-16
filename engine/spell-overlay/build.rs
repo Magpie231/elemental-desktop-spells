@@ -57,6 +57,8 @@ fn assembly(out: &Path) {
     println!("cargo:rerun-if-changed={}", source.join("pyre.hpp").display());
     for file in [
         "bridge.cpp",
+        "wheel.cpp",
+        "wheel.S",
         "pyre.cpp",
         "elements.cpp",
         "confluence.cpp",
