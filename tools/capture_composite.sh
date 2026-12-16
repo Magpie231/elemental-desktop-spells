@@ -5,6 +5,7 @@
 #   tools/capture_composite.sh [--spell 00_konsole_summon] [--seed 4201]
 #   tools/capture_composite.sh --spell 01_fire [--seed 4301]
 #   tools/capture_composite.sh --spell 02_wind_smoke [--seed 4401]
+#   tools/capture_composite.sh --spell 03_water_refraction [--seed 4501]
 #       [--out-dir qa/<spell>] [--plugin PATH/elemental_summon.so]
 #       [--size 1920x1080]
 #
@@ -55,6 +56,8 @@ case "$spell" in
     01_fire) seed=${seed:-4301}; nb_x=$((width * 64 / 100)); nb_y=$((height * 18 / 100)); nb_w=$((width * 30 / 100)); nb_h=$((height * 55 / 100)) ;;
     # 02_wind_smoke: the window whose top-left corner the sweep grazes (spell-ipc windpath::NEIGHBOUR).
     02_wind_smoke) seed=${seed:-4401}; nb_x=$((width * 56 / 100)); nb_y=$((height * 48 / 100)); nb_w=$((width * 30 / 100)); nb_h=$((height * 42 / 100)) ;;
+    # 03_water_refraction: the window whose top border the plunge strikes (spell-ipc waterpath::NEIGHBOUR).
+    03_water_refraction) seed=${seed:-4501}; nb_x=$((width * 50 / 100)); nb_y=$((height * 56 / 100)); nb_w=$((width * 32 / 100)); nb_h=$((height * 36 / 100)) ;;
     *) die "spell '$spell' is not implemented in the engine" ;;
 esac
 case "$seed" in ''|*[!0-9]*) die "--seed must be a non-negative integer" ;; esac
@@ -149,6 +152,8 @@ if [ ! -f "$work/take/drive.json" ]; then
     die "the nested run did not complete"
 fi
 [ -n "${SPELL_KEEP_WORK:-}" ] && { mkdir -p "$SPELL_KEEP_WORK"; cp "$work"/kwin.log "$work"/take/*.log "$work"/take/*.json "$work"/take/*.jsonl "$SPELL_KEEP_WORK"/ 2>/dev/null || true; }
+# SPELL_KEEP_TAKE=DIR keeps the whole take (every photograph: about 1 GB) to run  composite_capture.py assemble  on again.
+[ -n "${SPELL_KEEP_TAKE:-}" ] && { rm -rf "$SPELL_KEEP_TAKE"; cp -r "$work/take" "$SPELL_KEEP_TAKE"; }
 
 mkdir -p "$out/keyframes"
 rc=0

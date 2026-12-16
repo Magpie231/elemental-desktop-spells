@@ -48,7 +48,24 @@ pub struct WindAssets {
     pub shear: Image,
 }
 
+/// The 03_water_refraction set (SPEC 03 section 4). Each flipbook comes
+/// with an animated tangent-space normal atlas (BC5, OpenGL Y-up).
+pub struct WaterAssets {
+    pub tier: String,
+    pub splash: Flipbook,
+    pub splash_normal: Image,
+    pub stream: Flipbook,
+    pub stream_normal: Image,
+    pub droplets: Flipbook,
+    pub droplets_normal: Image,
+    /// Tileable ripple normal, BC5, OpenGL Y-up.
+    pub ripple: Image,
+    /// R caustic intensity, G ripple height, B foam, A transmission thickness.
+    pub caustics: Image,
+}
+
 pub struct Assets {
+    pub water: Option<WaterAssets>,
     pub wind: Option<WindAssets>,
     /// Present when `assets/01_fire` loaded; without it only spell 0 plays.
     pub fire: Option<FireAssets>,
@@ -140,6 +157,29 @@ impl WindAssets {
     }
 }
 
+impl WaterAssets {
+    pub fn load(gpu: &Gpu, root: &Path) -> Res<WaterAssets> {
+        let dir = root.join(spell_ipc::SPELL_DIRS[spell_ipc::SPELL_WATER as usize]);
+        let m = manifest(&dir)?;
+        let file = |v: &Value, what: &str| -> Res<Image> {
+            let name = v.as_str().ok_or_else(|| format!("manifest: {what} missing"))?;
+            ktx::load(gpu, &dir.join(name))
+        };
+        let normal = |name: &str| file(&m["flipbooks"][name]["files"]["normal"], &format!("flipbooks.{name}.files.normal"));
+        Ok(WaterAssets {
+            tier: m["tier"].as_str().unwrap_or("?").to_string(),
+            splash: flipbook(gpu, &dir, &m, "water_splash")?,
+            splash_normal: normal("water_splash")?,
+            stream: flipbook(gpu, &dir, &m, "water_stream")?,
+            stream_normal: normal("water_stream")?,
+            droplets: flipbook(gpu, &dir, &m, "water_droplets")?,
+            droplets_normal: normal("water_droplets")?,
+            ripple: file(&m["pbr_sets"]["water_surface"]["files"]["ripple_normal"], "pbr_sets.water_surface.files.ripple_normal")?,
+            caustics: file(&m["pbr_sets"]["water_surface"]["files"]["caustics"], "pbr_sets.water_surface.files.caustics")?,
+        })
+    }
+}
+
 impl Assets {
     /// `root` is the repository's `assets/` directory. Loads every spell's set.
     pub fn load(gpu: &Gpu, root: &Path) -> Res<Assets> {
@@ -159,6 +199,13 @@ impl Assets {
                 None
             }
         };
+        let water = match WaterAssets::load(gpu, root) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!("spell-overlay: 03_water_refraction assets not loaded, Hydromancy is off: {e}");
+                None
+            }
+        };
         let s = &m["pbr_sets"]["sigil_eight"];
         let pbr = |key: &str| -> Res<Image> {
             let file = s["files"][key].as_str().ok_or_else(|| format!("manifest: sigil_eight.files.{key} missing"))?;
@@ -167,6 +214,7 @@ impl Assets {
         Ok(Assets {
             fire,
             wind,
+            water,
             tier: m["tier"].as_str().unwrap_or("?").to_string(),
             rift: flipbook(gpu, &dir, &m, "rift_vortex")?,
             embers: flipbook(gpu, &dir, &m, "spark_embers")?,
@@ -178,6 +226,11 @@ impl Assets {
     pub fn destroy(&self, gpu: &Gpu) {
         for i in self.rift.tex.iter().chain(&self.embers.tex).chain(&self.sigil.tex).chain(std::iter::once(&self.blue_noise)) {
             gpu.destroy_image(i);
+        }
+        if let Some(f) = &self.water {
+            for i in f.splash.tex.iter().chain(&f.stream.tex).chain(&f.droplets.tex).chain([&f.splash_normal, &f.stream_normal, &f.droplets_normal, &f.ripple, &f.caustics]) {
+                gpu.destroy_image(i);
+            }
         }
         if let Some(f) = &self.wind {
             for i in f.ribbon.tex.iter().chain(&f.slash.tex).chain(&f.debris.tex).chain([&f.shear]) {

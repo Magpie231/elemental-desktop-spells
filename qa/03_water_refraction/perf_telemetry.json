@@ -1,0 +1,361 @@
+{
+  "composite_capture": {
+    "what": "one take in a nested kwin_wayland --virtual: spell-daemon, spell-overlay on a real layer-shell surface, a split light/dark backdrop with grid and ruler lines, a neighbouring window whose top border the plunge strikes, and the seeded 03_water_refraction replay (stream arc, plunge, Crown Splash)",
+    "spell": "03_water_refraction",
+    "seed": 4501,
+    "size_px": [
+      1920,
+      1080
+    ],
+    "asset_tier": {
+      "visual": "hero",
+      "audio": "hero"
+    },
+    "setup": {
+      "summon_protocol_version": 1,
+      "hero": {
+        "h": 1080.0,
+        "name": "Virtual-0",
+        "scale": 1.0,
+        "w": 1920.0
+      },
+      "windows_before_cast": 2,
+      "active_class_before": "org.elementalspells.QaNeighbor"
+    },
+    "neighbour_window_px": [
+      960,
+      604,
+      614,
+      388
+    ],
+    "refraction_source": "a photograph of the desktop (org.kde.KWin.ScreenShot2, taken by this harness just before the replay) handed to the overlay as a file; the overlay draws it, bent by the liquid's normals, under its own layers wherever the water is. It is a still: what moves on the desktop during the spell is not followed.",
+    "checks": {
+      "trail_lit": true,
+      "splash_at_0.60s": true,
+      "splash_on_the_window_top_border": true,
+      "desktop_photograph_handed_to_the_overlay": true,
+      "overlay_mapped_before_click": true,
+      "click_reached_window_under_overlay": true,
+      "overlay_never_takes_focus": true,
+      "splash_picture_within_25ms_of_splash_audio": true,
+      "grid_lines_bent_behind_the_water": true,
+      "droplets_above_the_window_top_border": true,
+      "droplets_still_on_the_border_after_landing": true,
+      "no_droplets_inside_the_window": true,
+      "ripple_reflection_on_the_border": true,
+      "reflection_gone_by_2.00s": true,
+      "no_darkening_on_the_light_backdrop": true,
+      "clean_at_2.00s": true,
+      "audio_recorded": true
+    },
+    "pass": true,
+    "timeline_ms": {
+      "clock": "CLOCK_MONOTONIC, milliseconds after the stream starts (the timeline's zero)",
+      "stroke_start": 0.0,
+      "trail_lit": 0.0,
+      "overlay_surface_mapped": 8.65,
+      "trail_first_frame": 8.653881072998047,
+      "click_sent": 263.14,
+      "click_received_by_neighbour": 284.2,
+      "crown_splash": 601.0,
+      "splash_first_audio_sample_rendered": 605.18,
+      "splash_first_frame": 609.51,
+      "events": [
+        {
+          "timeline": "trail",
+          "phase": "Sustain",
+          "t_ms": 0.0
+        },
+        {
+          "timeline": "splash",
+          "phase": "CastOnset",
+          "t_ms": 601.0
+        },
+        {
+          "timeline": "splash",
+          "phase": "Impact",
+          "t_ms": 601.0
+        },
+        {
+          "timeline": "trail",
+          "phase": "Decay",
+          "t_ms": 870.01
+        },
+        {
+          "timeline": "splash",
+          "phase": "Decay",
+          "t_ms": 1501.0
+        }
+      ],
+      "focus_checked": 2001.14
+    },
+    "sync": {
+      "splash_picture_minus_splash_audio_ms": 4.33,
+      "note": "audio time is when the mixer rendered the onset's first sample into the device callback; picture time is when the overlay submitted the first frame that draws the crown. The PipeWire quantum and the display's scan-out come after these and are not in this capture."
+    },
+    "measured_in_the_pictures": {
+      "refraction_of_the_backdrop_grid": {
+        "stream_over_the_grid": [
+          {
+            "t_s": 0.3,
+            "line_pieces_displaced_2px_or_more": 123,
+            "median_displacement_px": 7.0,
+            "largest_displacement_px": 13
+          },
+          {
+            "t_s": 0.45,
+            "line_pieces_displaced_2px_or_more": 314,
+            "median_displacement_px": 8.0,
+            "largest_displacement_px": 13
+          },
+          {
+            "t_s": 0.55,
+            "line_pieces_displaced_2px_or_more": 410,
+            "median_displacement_px": 8.0,
+            "largest_displacement_px": 13
+          }
+        ],
+        "crown_over_the_grid": [
+          {
+            "t_s": 0.7,
+            "line_pieces_displaced_2px_or_more": 732,
+            "median_displacement_px": 8.0,
+            "largest_displacement_px": 13
+          },
+          {
+            "t_s": 0.8,
+            "line_pieces_displaced_2px_or_more": 849,
+            "median_displacement_px": 8.0,
+            "largest_displacement_px": 13
+          },
+          {
+            "t_s": 1.0,
+            "line_pieces_displaced_2px_or_more": 1182,
+            "median_displacement_px": 9.0,
+            "largest_displacement_px": 13
+          },
+          {
+            "t_s": 1.2,
+            "line_pieces_displaced_2px_or_more": 1399,
+            "median_displacement_px": 8.0,
+            "largest_displacement_px": 13
+          }
+        ],
+        "grid_step_px": 40,
+        "search_reach_px": 13
+      },
+      "droplets_along_the_window_top_border": {
+        "spans_px": [
+          [
+            1442,
+            1568
+          ]
+        ],
+        "samples": [
+          {
+            "t_s": 0.9,
+            "changed_px_above_the_border": 0,
+            "of_those_within_90px_of_it": 0,
+            "changed_px_inside_the_window": 0
+          },
+          {
+            "t_s": 1.1,
+            "changed_px_above_the_border": 53,
+            "of_those_within_90px_of_it": 25,
+            "changed_px_inside_the_window": 0
+          },
+          {
+            "t_s": 1.3,
+            "changed_px_above_the_border": 592,
+            "of_those_within_90px_of_it": 584,
+            "changed_px_inside_the_window": 0
+          },
+          {
+            "t_s": 1.5,
+            "changed_px_above_the_border": 239,
+            "of_those_within_90px_of_it": 239,
+            "changed_px_inside_the_window": 0
+          },
+          {
+            "t_s": 1.7,
+            "changed_px_above_the_border": 28,
+            "of_those_within_90px_of_it": 28,
+            "changed_px_inside_the_window": 0
+          },
+          {
+            "t_s": 1.85,
+            "changed_px_above_the_border": 0,
+            "of_those_within_90px_of_it": 0,
+            "changed_px_inside_the_window": 0
+          }
+        ]
+      },
+      "ripple_reflection_on_the_window_top_border": [
+        {
+          "t_s": 0.5,
+          "luma_gain_on_the_border_8bit": 0.0,
+          "brightest_tenth_8bit": 0.0,
+          "luma_gain_300px_above_8bit": 0.0
+        },
+        {
+          "t_s": 0.8,
+          "luma_gain_on_the_border_8bit": 0.0,
+          "brightest_tenth_8bit": 0.0,
+          "luma_gain_300px_above_8bit": 0.0
+        },
+        {
+          "t_s": 1.0,
+          "luma_gain_on_the_border_8bit": 0.0,
+          "brightest_tenth_8bit": 0.0,
+          "luma_gain_300px_above_8bit": 0.0
+        },
+        {
+          "t_s": 1.2,
+          "luma_gain_on_the_border_8bit": 28.46,
+          "brightest_tenth_8bit": 123.37,
+          "luma_gain_300px_above_8bit": 0.0
+        },
+        {
+          "t_s": 1.5,
+          "luma_gain_on_the_border_8bit": 12.56,
+          "brightest_tenth_8bit": 44.57,
+          "luma_gain_300px_above_8bit": 0.0
+        },
+        {
+          "t_s": 2.0,
+          "luma_gain_on_the_border_8bit": 0.0,
+          "brightest_tenth_8bit": 0.0,
+          "luma_gain_300px_above_8bit": 0.0
+        }
+      ],
+      "light_backdrop": [
+        {
+          "t_s": 0.2,
+          "darkest_luma_on_light_half": 128.0
+        },
+        {
+          "t_s": 0.3,
+          "darkest_luma_on_light_half": 128.0
+        },
+        {
+          "t_s": 0.45,
+          "darkest_luma_on_light_half": 128.0
+        },
+        {
+          "t_s": 0.55,
+          "darkest_luma_on_light_half": 128.0
+        },
+        {
+          "bare_desktop_darkest_luma": 128.0,
+          "region": "left of the seam by 160 px (at 2160p) or more, above the window"
+        }
+      ],
+      "mean_abs_difference_t2.0s_vs_before_8bit": 0.0002
+    },
+    "not_measured": "that single droplets rebound (their restitution and sideways scatter are in shaders/particles.comp) and how clear the liquid looks are for the eye: see keyframes comp_t_0.3s (stream over the light half and the seam), comp_t_0.8s / comp_t_1.0s (crown on the border, grid bent behind it, reflection along the border) and comp_t_1.5s (droplets on the border)",
+    "click_through": {
+      "method": "org_kde_kwin_fake_input pointer click while the overlay's layer surface is mapped and the stream is flowing; the neighbouring window logs the presses it receives",
+      "global_xy": [
+        1267,
+        798
+      ],
+      "presses_received_by_neighbour": [
+        {
+          "monotonic_ns": 101718831297602,
+          "n_press": 1,
+          "surface_xy": [
+            307.0,
+            166.0
+          ]
+        }
+      ],
+      "overlay_input_region": "empty (set in engine/spell-overlay/src/wl.rs)"
+    },
+    "focus": {
+      "at_ms": 2001.14,
+      "active_class": "org.elementalspells.QaNeighbor",
+      "active_class_before": "org.elementalspells.QaNeighbor"
+    },
+    "picture": {
+      "file": "capture_composite.mp4",
+      "fps": 60,
+      "frames": 147,
+      "source_photographs": 154,
+      "photograph_interval_ms": {
+        "median": 14.46,
+        "p95": 36.18,
+        "max": 76.24
+      },
+      "note": "real time, not resampled by progress: each output frame is the newest ScreenShot2 photograph taken at or before its instant. The nested output is SDR; the photograph rate, not the compositor, limits temporal resolution.",
+      "stills": [
+        {
+          "t_requested_s": 0.0,
+          "t_captured_s": 0.0055,
+          "file": "keyframes/comp_t_0.0s.png"
+        },
+        {
+          "t_requested_s": 0.3,
+          "t_captured_s": 0.3269,
+          "file": "keyframes/comp_t_0.3s.png"
+        },
+        {
+          "t_requested_s": 0.6,
+          "t_captured_s": 0.6066,
+          "file": "keyframes/comp_t_0.6s.png"
+        },
+        {
+          "t_requested_s": 0.8,
+          "t_captured_s": 0.8006,
+          "file": "keyframes/comp_t_0.8s.png"
+        },
+        {
+          "t_requested_s": 1.0,
+          "t_captured_s": 0.9982,
+          "file": "keyframes/comp_t_1.0s.png"
+        },
+        {
+          "t_requested_s": 1.5,
+          "t_captured_s": 1.4934,
+          "file": "keyframes/comp_t_1.5s.png"
+        },
+        {
+          "t_requested_s": 2.0,
+          "t_captured_s": 2.0043,
+          "file": "keyframes/comp_t_2.0s.png"
+        }
+      ]
+    },
+    "audio": {
+      "recorded": true,
+      "source": "spell-daemon's own PipeWire stream, tapped at its output ports",
+      "onset_hit_at_recording_sample": 57903,
+      "recording_peak_dbfs": -1.8,
+      "clock_anchor": "the onset hit in the recording is placed at the monotonic time the mixer rendered its first sample (CastOnset + last_onset_latency_ms)"
+    },
+    "overlay": {
+      "gpu_frame_ms": {
+        "frames": 210,
+        "max": 0.18172000348567963,
+        "p50": 0.13967999815940857,
+        "p95": 0.17404000461101532,
+        "p99": 0.17971999943256378
+      },
+      "frame_interval_ms": {
+        "frames": 209,
+        "max": 67.1148681640625,
+        "p50": 16.51763343811035,
+        "p95": 21.983564376831055,
+        "p99": 65.5037841796875
+      },
+      "last_swapchain": {
+        "extent_px": [
+          1920,
+          1080
+        ],
+        "format": "R16G16B16A16_SFLOAT",
+        "hdr": true
+      },
+      "last_wake_ms": 5.082328796386719
+    }
+  }
+}

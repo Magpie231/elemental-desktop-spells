@@ -93,6 +93,10 @@ pub struct Frame {
     pub particle_gravity: f32,
     /// The frame is 02_wind_smoke's (see `aero`).
     pub wind: bool,
+    /// The frame is 03_water_refraction's (see `hydro`).
+    pub water: Option<crate::render::WaterDraw>,
+    /// Pool: droplet bounces (restitution switch, sideways scatter px/s).
+    pub particle_bounce: [f32; 2],
     pub opacity: f32,
     /// Nothing is left to draw and nothing is being channelled.
     pub finished: bool,
@@ -258,7 +262,7 @@ impl Pyro {
             None => 1.0,
         };
         // Cinders ride the buoyant flow upward.
-        let mut f = Frame { opacity: fade, half_life: [0.5, 0.42, 0.26], haze_dir: [0.0, 1.0], vorticity: 6.0, buoyancy: 900.0, particle_drag: 3.2, particle_gravity: -170.0, ..Default::default() };
+        let mut f = Frame { opacity: fade, half_life: [0.5, 0.42, 0.26], haze_dir: [0.0, -1.0], vorticity: 6.0, buoyancy: 900.0, particle_drag: 3.2, particle_gravity: -170.0, ..Default::default() };
         if self.trail_first_frame_ms.is_none() && self.lit_ns != 0 {
             self.trail_first_frame_ms = Some(now.saturating_sub(self.lit_ns) as f32 * 1e-6);
         }

@@ -63,6 +63,11 @@ impl Profile {
     /// 0.10 s on (0.70 s) under the gale, which has handed over by 0.85 s
     /// (1.45 s); silence 1.40 s after the slash (2.00 s).
     pub const WIND: Profile = Profile { t_whoosh: Some(0.0), t_xfade_start: 0.10, t_xfade_end: 0.85, t_end: 1.40, channel_gain: 0.8, energy: slash_energy };
+    /// 03_water_refraction: the stream bed while channelling; the Crown
+    /// Splash plays onset, sub and accent together (0.60 s of the replay),
+    /// the 1.35 s trickle tail from 0.05 s on, and is silent 1.40 s after
+    /// the splash (2.00 s).
+    pub const WATER: Profile = Profile { t_whoosh: Some(0.0), t_xfade_start: 0.05, t_xfade_end: 0.85, t_end: 1.40, channel_gain: 0.8, energy: slash_energy };
 }
 
 pub enum Cmd {
@@ -1133,6 +1138,26 @@ pub(crate) mod tests {
         assert!(rms(&out[at(0.0)..at(0.05)], 0) > 0.02, "no onset");
         assert!(rms(&out[at(0.9)..at(1.2)], 0) > 1e-3, "tail gone before 1.2 s");
         assert!(out[at(Profile::WIND.t_end)..].iter().all(|v| *v == 0.0), "not silent 1.40 s after the slash");
+        assert!(m.tele.silent);
+    }
+
+    #[test]
+    fn crown_splash_sounds_over_the_stream_and_is_silent_after_1400_ms() {
+        let b = bank(|b| {
+            b.bed = tone(300.0, 2.4, 2, 0.8);
+            b.tail = tone(500.0, 1.35, 2, 0.8);
+        });
+        let mut m = Mixer::with_profile(b, SR, Profile::WATER);
+        let inp = Inputs { speed_px_s: 1200.0, x_norm: 0.5, ..Default::default() };
+        m.command(Cmd::Channel(true));
+        render(&mut m, 0.3, inp);
+        m.command(Cmd::Cast { x: 0.5, seed: 4501, intensity: 1.0, t_cmd_ns: 0 });
+        m.command(Cmd::Channel(false));
+        let out = render(&mut m, 1.6, inp);
+        let at = |t: f64| (t * SR as f64) as usize * 2;
+        assert!(rms(&out[at(0.0)..at(0.05)], 0) > 0.02, "no onset");
+        assert!(rms(&out[at(0.9)..at(1.2)], 0) > 1e-3, "tail gone before 1.2 s");
+        assert!(out[at(Profile::WATER.t_end)..].iter().all(|v| *v == 0.0), "not silent 1.40 s after the splash");
         assert!(m.tele.silent);
     }
 

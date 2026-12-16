@@ -33,6 +33,8 @@ layout(push_constant) uniform Push {
     float radial;     // 0: tangential ring ejection (rift shards), 1: radial blast (cinders)
     float cone;       // > 0: thrown along `dir` within this full angle (wind debris), radians
     vec2 dir;         // unit direction of the throw
+    float bounce;     // > 0: water droplets: restitution is 0.35 .. 0.45 per bounce (else 0.45)
+    float scatter;    // px/s of sideways scatter added at each bounce off a top edge
 } pc;
 
 float hash(uint x) {
@@ -68,7 +70,8 @@ void main() {
             // Carried along the slash; about a fifth is caught in the backwash.
             float a = (hash(h + 2U) - 0.5) * pc.cone;
             vec2 along = vec2(pc.dir.x * cos(a) - pc.dir.y * sin(a), pc.dir.x * sin(a) + pc.dir.y * cos(a));
-            float back = hash(h + 4U) < 0.2 ? -0.45 : 1.0;
+            // (With `radial` set there is no backwash: the Crown Splash only throws upwards.)
+            float back = (pc.radial < 0.5 && hash(h + 4U) < 0.2) ? -0.45 : 1.0;
             q.vel = along * back * (0.3 + 0.7 * hash(h + 3U)) * pc.speed;
         }
         q.age = 0.0;
@@ -85,8 +88,16 @@ void main() {
             // Collider normal from which axis step is blocked.
             bool bx = solidAt(vec2(next.x, q.pos.y));
             bool by = solidAt(vec2(q.pos.x, next.y));
-            if (bx || !by) q.vel.x = -q.vel.x * 0.45;
-            if (by || !bx) q.vel.y = -q.vel.y * 0.45;
+            float e = 0.45;
+            if (pc.bounce > 0.0) {
+                // Damped restitution, different at every bounce of every drop.
+                uint hb = floatBitsToUint(q.seed) * 0x9E3779B9U + uint(q.age * 977.0);
+                e = 0.35 + 0.10 * hash(hb);
+                // Landing on a top edge scatters the drop along the border.
+                if ((by || !bx) && q.vel.y > 0.0) q.vel.x += (hash(hb + 1U) - 0.5) * 2.0 * pc.scatter;
+            }
+            if (bx || !by) q.vel.x = -q.vel.x * e;
+            if (by || !bx) q.vel.y = -q.vel.y * e;
             next = q.pos + q.vel * pc.dt;
             if (solidAt(next)) next = q.pos;
         }

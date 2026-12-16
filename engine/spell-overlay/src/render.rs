@@ -69,6 +69,8 @@ struct ParticlePush {
     radial: f32,
     cone: f32,
     dir: [f32; 2],
+    bounce: f32,
+    scatter: f32,
 }
 
 /// One flame sprite instance (fire_sprites.vert).
@@ -144,6 +146,8 @@ struct CompositePush {
     haze_px: f32,
     haze_scroll: f32,
     haze_dir: [f32; 2],
+    pad: [f32; 2],
+    water: [f32; 4],
 }
 
 /// Rift core point light shared by every lit pass.
@@ -191,6 +195,24 @@ pub struct Spawn {
     pub dir: [f32; 2],
 }
 
+/// 03_water_refraction's share of a frame (see `hydro`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WaterDraw {
+    /// Largest refraction displacement, px.
+    pub refract_px: f32,
+    /// Scroll of the ripple and caustic maps, in tiles.
+    pub scroll: f32,
+    /// Gain of the caustic glints inside the liquid.
+    pub caustic_gain: f32,
+    /// Opacity of the liquid body (the glints are not scaled by it).
+    pub body: f32,
+    /// The splash is faded out below this y over this depth, px (0: no clip).
+    pub clip: [f32; 2],
+    /// Ripple reflection along a window's top border: x0, x1 and y of the
+    /// border, the strike's x; then spread (px) and intensity.
+    pub rim: Option<([f32; 4], f32, f32)>,
+}
+
 /// What 01_fire draws this frame.
 pub struct FireDraw<'a> {
     /// Trail ribbon and head flame instances (`fire_plume`).
@@ -209,6 +231,10 @@ pub struct FireDraw<'a> {
     /// instances, `burst` is the `wind_slash` arc, the pool holds
     /// `wind_debris`, the dye is mist and the haze is slipstream lensing.
     pub wind: bool,
+    /// 03_water_refraction instead: `sprites` are `water_stream`
+    /// instances, `burst` is the `water_splash` crown, the pool holds
+    /// `water_droplets`.
+    pub water: Option<WaterDraw>,
 }
 
 /// Everything one frame needs. All positions are hero px; `dt` is seconds.
@@ -237,6 +263,9 @@ pub struct FrameDesc<'a> {
     /// Fluid: vorticity confinement strength and buoyancy (px/s^2 per unit heat).
     pub vorticity: f32,
     pub buoyancy: f32,
+    /// Pool: > 0 makes bounces those of water droplets (restitution 0.35
+    /// to 0.45); and the sideways scatter on a top edge, px/s.
+    pub particle_bounce: [f32; 2],
 }
 
 pub struct Swap {
@@ -270,6 +299,18 @@ pub struct Renderer {
     div: Image,
     mask: Image,
     scene: Image,
+    /// 03_water_refraction: summed screen-space normal and thickness of the
+    /// liquid, half resolution.
+    wet: Image,
+    /// A grab of the desktop behind the overlay, if one was handed over.
+    backdrop: Option<Image>,
+    /// What the composite does with the water this frame (its push `water`).
+    water_push: [f32; 4],
+    p_water: Pipe,
+    p_water_n: Pipe,
+    p_drops: Pipe,
+    p_drops_n: Pipe,
+    p_water_rim: Pipe,
     bloom: [Image; 3],
     impulses: Buffer,
     rects: Buffer,
@@ -315,6 +356,13 @@ pub struct Renderer {
     pub hdr_peak: f32,
 }
 
+/// Descriptor set of the water passes: the flipbook's four atlases, the
+/// instance list (sprites or the droplet pool) and the normal flipbook.
+fn water_binds<'a>(b: &'a crate::assets::Flipbook, normal: &'a Image, list: &'a Buffer, lin: vk::Sampler) -> [(u32, Bind<'a>); 6] {
+    let t = &b.tex;
+    [(0, Bind::Tex(&t[0], lin, READ)), (1, Bind::Tex(&t[1], lin, READ)), (2, Bind::Tex(&t[2], lin, READ)), (3, Bind::Tex(&t[3], lin, READ)), (4, Bind::Ssbo(list)), (5, Bind::Tex(normal, lin, READ))]
+}
+
 fn dye_bind(img: &Image, sampler: vk::Sampler) -> Bind<'_> {
     Bind::Tex(img, sampler, GENERAL)
 }
@@ -322,6 +370,7 @@ fn dye_bind(img: &Image, sampler: vk::Sampler) -> Bind<'_> {
 use vk::DescriptorType as D;
 const TEX: D = D::COMBINED_IMAGE_SAMPLER;
 const IMG: D = D::STORAGE_IMAGE;
+const COMPOSITE_BINDINGS: [(u32, D); 9] = [(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, TEX), (5, TEX), (6, TEX), (7, TEX), (8, TEX)];
 
 impl Renderer {
     pub fn new(gpu: Gpu, assets: Assets, w: u32, h: u32) -> Res<Renderer> {
@@ -335,6 +384,7 @@ impl Renderer {
         let div = r(&gpu)?;
         let mask = gpu.image(fw, fh, vk::Format::R8_UNORM, sim, 1)?;
         let scene = gpu.image(w, h, SCENE_FORMAT, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST, 1)?;
+        let wet = gpu.image(fw, fh, SCENE_FORMAT, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST, 1)?;
         let bl = |g: &Gpu, s: u32| g.image((w >> s).max(1), (h >> s).max(1), SCENE_FORMAT, sim, 1);
         let bloom = [bl(&gpu, 1)?, bl(&gpu, 2)?, bl(&gpu, 3)?];
 
@@ -345,7 +395,7 @@ impl Renderer {
 
         let sprites = gpu.buffer((MAX_FIRE_SPRITES * 32) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, true)?;
         sprites.write(0, &[FireSprite::default(); MAX_FIRE_SPRITES]);
-        let fire_book = [(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, D::STORAGE_BUFFER), (5, TEX), (6, TEX)];
+        let fire_book = [(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, D::STORAGE_BUFFER), (5, TEX), (6, TEX), (7, TEX)];
         let p_fire = gpu.graphics_pipe("fire_sprites.vert", "fire_flipbook.frag", &fire_book, 112, SCENE_FORMAT, true)?;
         let p_cinders = gpu.graphics_pipe("particles.vert", "fire_flipbook.frag", &fire_book, 112, SCENE_FORMAT, true)?;
         let p_fire_smoke = gpu.graphics_pipe("fullscreen.vert", "fire_smoke.frag", &[(0, TEX), (1, TEX)], 80, SCENE_FORMAT, true)?;
@@ -353,6 +403,13 @@ impl Renderer {
 
         // Smoke ribbons and the Wind Slash: the plain 6-way flipbook, instanced from the sprite list.
         let p_wind = gpu.graphics_pipe("fire_sprites.vert", "wind_flipbook.frag", &[(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, D::STORAGE_BUFFER), (5, TEX)], 112, SCENE_FORMAT, true)?;
+        // Water: body and optics passes over the sprite list and over the droplet pool.
+        let water_book = [(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, D::STORAGE_BUFFER), (5, TEX)];
+        let p_water = gpu.graphics_pipe("water_sprites.vert", "water_flipbook.frag", &water_book, 112, SCENE_FORMAT, true)?;
+        let p_water_n = gpu.graphics_pipe("water_sprites.vert", "water_normal.frag", &water_book, 112, SCENE_FORMAT, true)?;
+        let p_drops = gpu.graphics_pipe("water_droplets.vert", "water_flipbook.frag", &water_book, 112, SCENE_FORMAT, true)?;
+        let p_drops_n = gpu.graphics_pipe("water_droplets.vert", "water_normal.frag", &water_book, 112, SCENE_FORMAT, true)?;
+        let p_water_rim = gpu.graphics_pipe("sprite.vert", "water_rim.frag", &[(0, TEX), (1, TEX)], 112, SCENE_FORMAT, true)?;
         let p_advect = gpu.compute_pipe("fluid_advect.comp", &[(0, TEX), (1, TEX), (2, TEX), (3, IMG), (4, IMG), (5, D::UNIFORM_BUFFER)], 32)?;
         let p_vort = gpu.compute_pipe("fluid_vorticity.comp", &[(0, TEX), (1, TEX), (2, IMG)], 8)?;
         let p_div = gpu.compute_pipe("fluid_divergence.comp", &[(0, TEX), (1, TEX), (2, IMG)], 0)?;
@@ -360,7 +417,7 @@ impl Renderer {
         let p_proj = gpu.compute_pipe("fluid_project.comp", &[(0, TEX), (1, TEX), (2, TEX), (3, IMG)], 0)?;
         let p_mask = gpu.compute_pipe("fluid_mask.comp", &[(0, IMG), (1, D::UNIFORM_BUFFER)], 12)?;
         let p_energy = gpu.compute_pipe("fluid_energy.comp", &[(0, TEX), (1, TEX), (2, D::STORAGE_BUFFER)], 4)?;
-        let p_particles = gpu.compute_pipe("particles.comp", &[(0, D::STORAGE_BUFFER), (1, TEX), (2, TEX)], 80)?;
+        let p_particles = gpu.compute_pipe("particles.comp", &[(0, D::STORAGE_BUFFER), (1, TEX), (2, TEX)], 88)?;
         let p_smoke = gpu.graphics_pipe("fullscreen.vert", "smoke.frag", &[(0, TEX)], 80, SCENE_FORMAT, true)?;
         let book = [(0, TEX), (1, TEX), (2, TEX), (3, TEX)];
         let p_rift = gpu.graphics_pipe("sprite.vert", "flipbook_6way.frag", &book, 112, SCENE_FORMAT, true)?;
@@ -392,6 +449,14 @@ impl Renderer {
             div,
             mask,
             scene,
+            wet,
+            backdrop: None,
+            water_push: [0.0; 4],
+            p_water,
+            p_water_n,
+            p_drops,
+            p_drops_n,
+            p_water_rim,
             bloom,
             impulses,
             rects,
@@ -400,7 +465,7 @@ impl Renderer {
             sprites,
             rect_count: 0,
             haze: [0.0; 2],
-            haze_dir: [0.0, 1.0],
+            haze_dir: [0.0, -1.0],
             haze_wind: false,
             p_wind,
             thermal: false,
@@ -437,7 +502,7 @@ impl Renderer {
         // Everything the passes write lives in GENERAL for its whole life.
         r.gpu.one_shot(|cmd| unsafe {
             let range = [vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1)];
-            for i in r.sim_images().into_iter().chain([&r.scene]).chain(&r.bloom) {
+            for i in r.sim_images().into_iter().chain([&r.scene, &r.wet]).chain(&r.bloom) {
                 r.gpu.transition(cmd, i.image, 1, vk::ImageLayout::UNDEFINED, GENERAL);
                 r.gpu.device.cmd_clear_color_image(cmd, i.image, GENERAL, &vk::ClearColorValue::default(), &range);
             }
@@ -448,6 +513,39 @@ impl Renderer {
 
     fn sim_images(&self) -> Vec<&Image> {
         vec![&self.vel[0], &self.vel[1], &self.dye[0], &self.dye[1], &self.prs[0], &self.prs[1], &self.div, &self.mask]
+    }
+
+    /// Hand over (or take away) a picture of the desktop behind the
+    /// overlay: `w` x `h` sRGB RGBA bytes, the size of the hero output. The
+    /// water refracts it; without one only the spell's own layers are bent.
+    pub fn set_backdrop(&mut self, grab: Option<(&[u8], u32, u32)>) -> Res<()> {
+        self.wait_idle();
+        if let Some(old) = self.backdrop.take() {
+            self.gpu.destroy_image(&old);
+        }
+        let Some((rgba, w, h)) = grab else { return Ok(()) };
+        if w == 0 || h == 0 || rgba.len() != w as usize * h as usize * 4 {
+            return Err(format!("backdrop: {} bytes for {w}x{h}", rgba.len()));
+        }
+        let g = &self.gpu;
+        let image = g.image(w, h, vk::Format::R8G8B8A8_SRGB, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST, 1)?;
+        let staging = g.buffer(rgba.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC, true)?;
+        staging.write(0, rgba);
+        let region = [vk::BufferImageCopy::default()
+            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+            .image_extent(vk::Extent3D { width: w, height: h, depth: 1 })];
+        g.one_shot(|cmd| unsafe {
+            g.transition(cmd, image.image, 1, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+            g.device.cmd_copy_buffer_to_image(cmd, staging.buffer, image.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &region);
+            g.transition(cmd, image.image, 1, vk::ImageLayout::TRANSFER_DST_OPTIMAL, READ);
+        })?;
+        g.destroy_buffer(&staging);
+        self.backdrop = Some(image);
+        Ok(())
+    }
+
+    pub fn has_backdrop(&self) -> bool {
+        self.backdrop.is_some()
     }
 
     /// Swap in a freshly loaded asset set (preview <-> hero).
@@ -512,7 +610,7 @@ impl Renderer {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(vk_err("swapchain view"))?;
             if !self.composite.contains_key(&chosen.format) {
-                let p = g.graphics_pipe("fullscreen.vert", "composite.frag", &[(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, TEX)], 40, chosen.format, false)?;
+                let p = g.graphics_pipe("fullscreen.vert", "composite.frag", &COMPOSITE_BINDINGS, 64, chosen.format, false)?;
                 self.composite.insert(chosen.format, p);
             }
             Ok(Swap { surface, swapchain, images, views, format: chosen.format, extent, hdr })
@@ -664,11 +762,60 @@ impl Renderer {
                     radial: s.radial,
                     cone: s.cone,
                     dir: s.dir,
+                    bounce: f.particle_bounce[0],
+                    scatter: f.particle_bounce[1],
                 };
                 g.bind(cmd, &self.p_particles, &[(0, Bind::Ssbo(&self.pool)), (1, Bind::Tex(&self.vel[self.cur], border, GENERAL)), (2, Bind::Tex(&self.mask, lin, GENERAL))], &push);
                 d.cmd_dispatch(cmd, POOL_SIZE.div_ceil(64), 1, 1);
             }
             g.barrier(cmd);
+
+            // 03_water_refraction, optics first: the liquid's normals and
+            // thickness into the half-resolution wet target.
+            let water = f.fire.as_ref().and_then(|d| d.water.map(|w| (d, w))).zip(self.assets.water.as_ref());
+            self.water_push = [0.0; 4];
+            let water_book = |b: &crate::assets::Flipbook, opacity: f32, gain: f32, w: &WaterDraw, clip: bool, light: ([f32; 4], [f32; 4])| FlipbookPush {
+                rect: if clip { [w.clip[0], w.clip[1], 0.0, 0.0] } else { [0.0; 4] },
+                hero,
+                rotation: 0.0,
+                frame: 0.0,
+                atlas: [b.cols, b.rows, b.tile_px, b.gutter_px],
+                params: [b.frame_count, b.mv_max_px, opacity, gain],
+                light_color: light.0,
+                light_pos: light.1,
+                albedo: [0.0, 0.0, 0.0, w.body],
+            };
+            if let Some(((wd, w), wa)) = water {
+                let n = wd.sprites.len().min(BURST_SLOT);
+                let mut list = [FireSprite::default(); MAX_FIRE_SPRITES];
+                list[..n].copy_from_slice(&wd.sprites[..n]);
+                if let Some(b) = wd.burst {
+                    list[BURST_SLOT] = b;
+                }
+                self.sprites.write(0, &list);
+                self.water_push = [w.refract_px, w.scroll, self.backdrop.is_some() as i32 as f32, w.caustic_gain];
+                let half = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: self.fw, height: self.fh } };
+                let att = [vk::RenderingAttachmentInfo::default().image_view(self.wet.view).image_layout(GENERAL).load_op(vk::AttachmentLoadOp::CLEAR).store_op(vk::AttachmentStoreOp::STORE)];
+                d.cmd_begin_rendering(cmd, &vk::RenderingInfo::default().render_area(half).layer_count(1).color_attachments(&att));
+                d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: self.fw as f32, height: self.fh as f32, min_depth: 0.0, max_depth: 1.0 }]);
+                d.cmd_set_scissor(cmd, 0, &[half]);
+                let dark = ([0.0; 4], [0.0, 0.0, 1.0, 1.0]);
+                let binds = |b, normal, list| water_binds(b, normal, list, lin);
+                if n > 0 {
+                    g.bind(cmd, &self.p_water_n, &binds(&wa.stream, &wa.stream_normal, &self.sprites), &water_book(&wa.stream, 1.0, 1.0, &w, false, dark));
+                    d.cmd_draw(cmd, 6, n as u32, 0, 0);
+                }
+                if wd.burst.is_some() {
+                    g.bind(cmd, &self.p_water_n, &binds(&wa.splash, &wa.splash_normal, &self.sprites), &water_book(&wa.splash, 1.0, 1.0, &w, true, dark));
+                    d.cmd_draw(cmd, 6, 1, 0, BURST_SLOT as u32);
+                }
+                if f.particles {
+                    g.bind(cmd, &self.p_drops_n, &binds(&wa.droplets, &wa.droplets_normal, &self.pool), &water_book(&wa.droplets, f.shard_opacity, 1.0, &w, false, dark));
+                    d.cmd_draw(cmd, 6, POOL_SIZE, 0, 0);
+                }
+                d.cmd_end_rendering(cmd);
+                g.barrier(cmd);
+            }
 
             // Scene, premultiplied, into the linear FP16 working target.
             let full = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: self.w, height: self.h } };
@@ -679,12 +826,12 @@ impl Renderer {
             let (light_color, light_pos) = self.sprite_light(&f.light);
             // SPEC section 1 palette, scene-referred linear Rec.709.
             let smoke_albedo = [0.05, 0.04, 0.09, 0.0];
-            let fire = f.fire.as_ref().filter(|d| !d.wind).zip(self.assets.fire.as_ref());
+            let fire = f.fire.as_ref().filter(|d| !d.wind && d.water.is_none()).zip(self.assets.fire.as_ref());
             let wind = f.fire.as_ref().filter(|d| d.wind).zip(self.assets.wind.as_ref());
             // SPEC 01 palette: carbon-charcoal soot.
             let soot = [0.035, 0.030, 0.028, 0.0];
             self.haze = [0.0; 2];
-            self.haze_dir = [0.0, 1.0];
+            self.haze_dir = [0.0, -1.0];
             self.haze_wind = false;
             self.thermal = fire.is_some();
             // SPEC 02 palette: cool alabaster-silver mist.
@@ -740,7 +887,7 @@ impl Renderer {
                     g.bind(
                         cmd,
                         &self.p_fire,
-                        &[(0, Bind::Tex(&t[0], lin, READ)), (1, Bind::Tex(&t[1], lin, READ)), (2, Bind::Tex(&t[2], lin, READ)), (3, Bind::Tex(&t[3], lin, READ)), (4, Bind::Ssbo(&self.sprites)), (5, Bind::Tex(&fa.lut, lin, READ)), (6, dye_bind(&self.dye[self.cur], lin))],
+                        &[(0, Bind::Tex(&t[0], lin, READ)), (1, Bind::Tex(&t[1], lin, READ)), (2, Bind::Tex(&t[2], lin, READ)), (3, Bind::Tex(&t[3], lin, READ)), (4, Bind::Ssbo(&self.sprites)), (5, Bind::Tex(&fa.lut, lin, READ)), (6, dye_bind(&self.dye[self.cur], lin)), (7, Bind::Tex(&self.mask, lin, GENERAL))],
                         // Many puffs overlap along the ribbon and their emission adds
                         // up: each one carries a share, so the body of the trail
                         // stays amber and only the head and the burst reach white.
@@ -753,7 +900,7 @@ impl Renderer {
                     g.bind(
                         cmd,
                         &self.p_fire,
-                        &[(0, Bind::Tex(&t[0], lin, READ)), (1, Bind::Tex(&t[1], lin, READ)), (2, Bind::Tex(&t[2], lin, READ)), (3, Bind::Tex(&t[3], lin, READ)), (4, Bind::Ssbo(&self.sprites)), (5, Bind::Tex(&fa.lut, lin, READ)), (6, dye_bind(&self.dye[self.cur], lin))],
+                        &[(0, Bind::Tex(&t[0], lin, READ)), (1, Bind::Tex(&t[1], lin, READ)), (2, Bind::Tex(&t[2], lin, READ)), (3, Bind::Tex(&t[3], lin, READ)), (4, Bind::Ssbo(&self.sprites)), (5, Bind::Tex(&fa.lut, lin, READ)), (6, dye_bind(&self.dye[self.cur], lin)), (7, Bind::Tex(&self.mask, lin, GENERAL))],
                         &book(b, [0.6, 0.6, 1.0, 0.0], 1.0, 1.0),
                     );
                     d.cmd_draw(cmd, 6, 1, 0, BURST_SLOT as u32);
@@ -763,7 +910,7 @@ impl Renderer {
                     g.bind(
                         cmd,
                         &self.p_cinders,
-                        &[(0, Bind::Tex(&t[0], lin, READ)), (1, Bind::Tex(&t[1], lin, READ)), (2, Bind::Tex(&t[2], lin, READ)), (3, Bind::Tex(&t[3], lin, READ)), (4, Bind::Ssbo(&self.pool)), (5, Bind::Tex(&fa.lut, lin, READ)), (6, dye_bind(&self.dye[self.cur], lin))],
+                        &[(0, Bind::Tex(&t[0], lin, READ)), (1, Bind::Tex(&t[1], lin, READ)), (2, Bind::Tex(&t[2], lin, READ)), (3, Bind::Tex(&t[3], lin, READ)), (4, Bind::Ssbo(&self.pool)), (5, Bind::Tex(&fa.lut, lin, READ)), (6, dye_bind(&self.dye[self.cur], lin)), (7, Bind::Tex(&self.mask, lin, GENERAL))],
                         &book(b, [0.0, 0.0, 1.0, 0.0], f.shard_opacity, 1.0),
                     );
                     d.cmd_draw(cmd, 6, POOL_SIZE, 0, 0);
@@ -818,6 +965,42 @@ impl Renderer {
                     d.cmd_draw(cmd, 6, POOL_SIZE, 0, 0);
                 }
             }
+            if let Some(((wd, w), wa)) = water {
+                // The liquid body and its glints over whatever else is in the scene.
+                let light = (light_color, light_pos);
+                let n = wd.sprites.len().min(BURST_SLOT);
+                let binds = |b, normal, list| water_binds(b, normal, list, lin);
+                if let Some((edge, spread, intensity)) = w.rim {
+                    // Specular ripple reflection along the struck window's top border.
+                    let band = 18.0 * hero[1] / 2160.0;
+                    let push = FlipbookPush {
+                        rect: [(edge[0] + edge[1]) * 0.5, edge[2] + band, (edge[1] - edge[0]) * 0.5, band * 2.5],
+                        hero,
+                        rotation: 0.0,
+                        frame: 0.0,
+                        atlas: edge,
+                        params: [spread, w.scroll, intensity, band],
+                        // SPEC 03 palette: ice-aqua specular.
+                        light_color: [3.5, 6.8, 9.0, 0.0],
+                        light_pos: [0.0; 4],
+                        albedo: [0.0; 4],
+                    };
+                    g.bind(cmd, &self.p_water_rim, &[(0, Bind::Tex(&wa.ripple, g.linear_repeat, READ)), (1, Bind::Tex(&wa.caustics, g.linear_repeat, READ))], &push);
+                    d.cmd_draw(cmd, 6, 1, 0, 0);
+                }
+                if n > 0 {
+                    g.bind(cmd, &self.p_water, &binds(&wa.stream, &wa.stream_normal, &self.sprites), &water_book(&wa.stream, 1.0, 0.35, &w, false, light));
+                    d.cmd_draw(cmd, 6, n as u32, 0, 0);
+                }
+                if wd.burst.is_some() {
+                    g.bind(cmd, &self.p_water, &binds(&wa.splash, &wa.splash_normal, &self.sprites), &water_book(&wa.splash, 1.0, 0.6, &w, true, light));
+                    d.cmd_draw(cmd, 6, 1, 0, BURST_SLOT as u32);
+                }
+                if f.particles {
+                    g.bind(cmd, &self.p_drops, &binds(&wa.droplets, &wa.droplets_normal, &self.pool), &water_book(&wa.droplets, f.shard_opacity, 1.0, &w, false, light));
+                    d.cmd_draw(cmd, 6, POOL_SIZE, 0, 0);
+                }
+            }
             if let Some(r) = &f.rift {
                 let b = &self.assets.rift;
                 let push = FlipbookPush {
@@ -856,7 +1039,7 @@ impl Renderer {
                 );
                 d.cmd_draw(cmd, 6, 1, 0, 0);
             }
-            if f.particles && fire.is_none() && wind.is_none() {
+            if f.particles && fire.is_none() && wind.is_none() && water.is_none() {
                 let b = &self.assets.embers;
                 let push = FlipbookPush {
                     rect: [0.0; 4],
@@ -915,12 +1098,21 @@ impl Renderer {
                 bloom_strength: 0.6,
                 peak: self.hdr_peak,
                 dither_lsb: if hdr { 1.0 / 1023.0 } else { 1.0 / 255.0 },
-                sdr: (!hdr) as i32 | (self.thermal as i32) << 1,
+                sdr: (!hdr) as i32 | (self.thermal as i32) << 1 | ((self.water_push[0] > 0.0 || self.water_push[3] > 0.0) as i32) << 2,
                 hero: [self.w as f32, self.h as f32],
                 haze_px: self.haze[0],
                 haze_scroll: self.haze[1],
                 haze_dir: self.haze_dir,
+                pad: [0.0; 2],
+                water: self.water_push,
             };
+            // Water bindings: stand-ins unless the water draws this frame.
+            let noise = &self.assets.blue_noise;
+            let (ripple, caustics) = match &self.assets.water {
+                Some(w) => (&w.ripple, &w.caustics),
+                None => (noise, noise),
+            };
+            let grab = self.backdrop.as_ref().unwrap_or(noise);
             // The haze is only on while its spell draws; otherwise the binding is a stand-in.
             let haze = match (self.haze_wind, &self.assets.wind, &self.assets.fire) {
                 (true, Some(w), _) => &w.shear,
@@ -936,6 +1128,10 @@ impl Renderer {
                     (2, Bind::Tex(&self.assets.blue_noise, g.nearest, READ)),
                     (3, Bind::Tex(haze, g.linear_repeat, READ)),
                     (4, Bind::Tex(&self.dye[self.cur], g.linear, GENERAL)),
+                    (5, Bind::Tex(&self.wet, g.linear, GENERAL)),
+                    (6, Bind::Tex(grab, g.linear, READ)),
+                    (7, Bind::Tex(ripple, g.linear_repeat, READ)),
+                    (8, Bind::Tex(caustics, g.linear_repeat, READ)),
                 ],
                 &push,
             );
@@ -996,7 +1192,7 @@ impl Renderer {
             let image = self.gpu.image(self.w, self.h, FORMAT, vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC, 1)?;
             let buffer = self.gpu.buffer(self.w as u64 * self.h as u64 * 4, vk::BufferUsageFlags::TRANSFER_DST, true)?;
             if !self.composite.contains_key(&FORMAT) {
-                let p = self.gpu.graphics_pipe("fullscreen.vert", "composite.frag", &[(0, TEX), (1, TEX), (2, TEX), (3, TEX), (4, TEX)], 40, FORMAT, false)?;
+                let p = self.gpu.graphics_pipe("fullscreen.vert", "composite.frag", &COMPOSITE_BINDINGS, 64, FORMAT, false)?;
                 self.composite.insert(FORMAT, p);
             }
             self.offscreen = Some((image, buffer));

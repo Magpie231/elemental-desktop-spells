@@ -9,6 +9,7 @@ mod choreo;
 mod gpu;
 mod ktx;
 mod aero;
+mod hydro;
 mod pyro;
 mod render;
 mod wl;
@@ -20,8 +21,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use spell_ipc::sock::{self, Conn};
 use spell_ipc::firepath::{self, FirePath};
+use spell_ipc::waterpath::{self, WaterPath};
 use spell_ipc::windpath::{self, WindPath};
-use spell_ipc::{ctx, now_ns, phase, winflag, Msg, PointerSamplePayload, SpellEventPayload, WindowRect, SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WIND};
+use spell_ipc::{ctx, now_ns, phase, winflag, Msg, PointerSamplePayload, SpellEventPayload, WindowRect, SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WATER, SPELL_WIND};
 
 use choreo::Cast;
 use render::{FireDraw, FrameDesc, Light, Renderer, Spawn, Swap, POOL_SIZE};
@@ -50,6 +52,9 @@ struct Args {
     rects: Vec<[i32; 4]>,
     /// Offscreen keyframes are composited over this sRGB colour.
     backdrop: [u8; 3],
+    /// A binary PPM of the desktop behind the overlay, for the water to
+    /// refract (see `load_backdrop`).
+    backdrop_file: PathBuf,
 }
 
 fn usage() -> ! {
@@ -62,8 +67,8 @@ fn usage() -> ! {
          \x20 --sdr-white-nits N     reference white (default 203)\n\
          \x20 --offscreen DIR        no window: render one cast at a fixed 120 Hz step, write\n\
          \x20                        keyframes (t_<s>s.ppm, SDR over black) and offscreen.json to DIR\n\
-         \x20 --spell NAME           offscreen: 00_konsole_summon (default), 01_fire or 02_wind_smoke (their replay sequences)\n\
-         \x20 --size WxH --seed N    offscreen target size (default 3840x2160) and seed (4201; 4301 for 01_fire, 4401 for 02_wind_smoke)\n\
+         \x20 --spell NAME           offscreen: 00_konsole_summon (default), 01_fire, 02_wind_smoke or 03_water_refraction (their replay sequences)\n\
+         \x20 --size WxH --seed N    offscreen target size (default 3840x2160) and seed (4201; 4301 for 01_fire, 4401 for 02_wind_smoke, 4501 for 03_water_refraction)\n\
          \x20 --keys T,T,...         offscreen keyframe times in seconds (default 0.0,0.2,0.5,1.0,2.0)\n\
          \x20 --backdrop RRGGBB      offscreen: keyframes over this sRGB colour instead of black\n\
          \x20 --rects X,Y,W,H;...    offscreen: window rects in px (colliders and rim-light borders)\n\
@@ -87,6 +92,7 @@ fn parse_args() -> Args {
         spell: SPELL_KONSOLE_SUMMON,
         rects: Vec::new(),
         backdrop: [0; 3],
+        backdrop_file: sock::runtime_dir().join("backdrop.ppm"),
     };
     let (mut seed_set, mut keys_set) = (false, false);
     let mut it = std::env::args().skip(1);
@@ -106,6 +112,7 @@ fn parse_args() -> Args {
             "--peak-nits" => a.peak_nits = val().parse().unwrap_or_else(|_| usage()),
             "--sdr-white-nits" => a.sdr_white_nits = val().parse().unwrap_or_else(|_| usage()),
             "--offscreen" => a.offscreen = Some(PathBuf::from(val())),
+            "--backdrop-file" => a.backdrop_file = PathBuf::from(val()),
             "--keys" => {
                 a.keys = val().split(',').map(|k| k.parse().unwrap_or_else(|_| usage())).collect();
                 keys_set = true;
@@ -138,12 +145,16 @@ fn parse_args() -> Args {
             _ => usage(),
         }
     }
-    if a.spell == SPELL_FIRE || a.spell == SPELL_WIND {
+    if a.spell == SPELL_FIRE || a.spell == SPELL_WIND || a.spell == SPELL_WATER {
         if !seed_set {
-            a.seed = if a.spell == SPELL_WIND { 4401 } else { 4301 };
+            a.seed = match a.spell {
+                SPELL_WATER => 4501,
+                SPELL_WIND => 4401,
+                _ => 4301,
+            };
         }
         if !keys_set {
-            a.keys = if a.spell == SPELL_WIND { vec![0.0, 0.3, 0.6, 0.8, 1.2, 2.0] } else { vec![0.0, 0.2, 0.5, 0.8, 1.0, 2.0] };
+            a.keys = if a.spell == SPELL_WIND || a.spell == SPELL_WATER { vec![0.0, 0.3, 0.6, 0.8, 1.2, 2.0] } else { vec![0.0, 0.2, 0.5, 0.8, 1.0, 2.0] };
         }
     }
     a
@@ -241,6 +252,7 @@ struct Stage {
     last_impulse_ns: u64,
     fire: pyro::Pyro,
     wind: aero::Aero,
+    water: hydro::Hydro,
 }
 
 struct Plan {
@@ -260,6 +272,7 @@ struct Plan {
     particle_gravity: f32,
     vorticity: f32,
     buoyancy: f32,
+    particle_bounce: [f32; 2],
 }
 
 impl Plan {
@@ -277,18 +290,19 @@ impl Plan {
             sigil: self.sigil,
             rift: self.rift,
             clear_fluid: self.clear_fluid,
-            fire: self.fire.as_ref().map(|f| FireDraw { sprites: &f.sprites, burst: f.burst, lights: f.lights, haze_px: f.haze_px, haze_scroll: f.haze_scroll, haze_dir: f.haze_dir, wind: f.wind }),
+            fire: self.fire.as_ref().map(|f| FireDraw { sprites: &f.sprites, burst: f.burst, lights: f.lights, haze_px: f.haze_px, haze_scroll: f.haze_scroll, haze_dir: f.haze_dir, wind: f.wind, water: f.water }),
             particle_drag: self.particle_drag,
             particle_gravity: self.particle_gravity,
             vorticity: self.vorticity,
             buoyancy: self.buoyancy,
+            particle_bounce: self.particle_bounce,
         }
     }
 }
 
 impl Stage {
     fn active(&self, now: u64) -> bool {
-        self.run.is_some() || self.fire.active() || self.wind.active() || now < self.preview_until_ns || now < self.shards_until_ns || self.fluid_on
+        self.run.is_some() || self.fire.active() || self.wind.active() || self.water.active() || now < self.preview_until_ns || now < self.shards_until_ns || self.fluid_on
     }
 
     fn stop(&mut self) {
@@ -298,6 +312,7 @@ impl Stage {
         self.fluid_on = false;
         self.fire.stop();
         self.wind.stop();
+        self.water.stop();
     }
 
     fn start(&mut self, cast: Cast, t0_ns: u64) {
@@ -306,12 +321,14 @@ impl Stage {
         // One spell has the stage (they share the fluid grid and the pool).
         self.fire.stop();
         self.wind.stop();
+        self.water.stop();
     }
 
     /// Decide what the frame at `now` contains. `fire` is the plume's
     /// native frame rate and the burst's frame count, `wind` the ribbon's
     /// and the slash's, when those sets are loaded.
-    fn plan(&mut self, now: u64, rift_frames: f32, fire: Option<(f32, f32)>, wind: Option<(f32, f32)>) -> Plan {
+    /// `water` is the stream's frame rate and the splash's frame count.
+    fn plan(&mut self, now: u64, rift_frames: f32, fire: Option<(f32, f32)>, wind: Option<(f32, f32)>, water: Option<(f32, f32)>) -> Plan {
         let mut p = Plan {
             spawn: Spawn::default(),
             impulses: Vec::new(),
@@ -330,6 +347,7 @@ impl Stage {
             particle_gravity: 260.0,
             vorticity: 6.0,
             buoyancy: 900.0,
+            particle_bounce: [0.0; 2],
         };
         if let Some(r) = self.run.as_mut() {
             let t = (now.saturating_sub(r.t0_ns)) as f32 * 1e-9;
@@ -378,9 +396,10 @@ impl Stage {
                 r.first_tear_ms = Some((now.saturating_sub(r.t0_ns)) as f32 * 1e-6);
             }
             p.finished = t >= choreo::T_END || fade <= 0.0;
-        } else if let Some(mut f) = match (self.fire.active(), fire, self.wind.active(), wind) {
-            (true, Some((plume_fps, burst_frames)), _, _) => Some(self.fire.frame(now, self.pool_head, plume_fps, burst_frames)),
-            (_, _, true, Some((ribbon_fps, slash_frames))) => Some(self.wind.frame(now, self.pool_head, ribbon_fps, slash_frames)),
+        } else if let Some(mut f) = match (self.fire.active(), fire, self.wind.active(), wind, self.water.active(), water) {
+            (true, Some((plume_fps, burst_frames)), _, _, _, _) => Some(self.fire.frame(now, self.pool_head, plume_fps, burst_frames)),
+            (_, _, true, Some((ribbon_fps, slash_frames)), _, _) => Some(self.wind.frame(now, self.pool_head, ribbon_fps, slash_frames)),
+            (_, _, _, _, true, Some((stream_fps, splash_frames))) => Some(self.water.frame(now, self.pool_head, stream_fps, splash_frames)),
             _ => None,
         } {
             p.spawn = f.spawn;
@@ -392,6 +411,7 @@ impl Stage {
             p.particle_gravity = f.particle_gravity;
             p.vorticity = f.vorticity;
             p.buoyancy = f.buoyancy;
+            p.particle_bounce = f.particle_bounce;
             // The spell is over when the last cinder (or leaf) has gone too.
             p.finished = f.opacity <= 0.0 || (f.finished && now >= self.shards_until_ns && p.spawn.count == 0);
             p.fire = Some(f);
@@ -432,9 +452,10 @@ impl Stage {
             // End of the spell: whatever is left in the grid is cut.
             self.run = None;
             self.fluid_on = false;
-            if self.fire.active() || self.wind.active() {
+            if self.fire.active() || self.wind.active() || self.water.active() {
                 self.fire.finish();
                 self.wind.finish();
+                self.water.finish();
                 self.shards_until_ns = 0;
             }
         }
@@ -469,6 +490,69 @@ struct Stats {
     last_wind_trail_first_frame_ms: Option<f32>,
     last_slash_ns: Option<u64>,
     last_slash_first_frame_ms: Option<f32>,
+    // 03_water_refraction
+    water_trails: u64,
+    splashes: u64,
+    last_water_trail_ns: Option<u64>,
+    last_water_trail_first_frame_ms: Option<f32>,
+    last_splash_ns: Option<u64>,
+    last_splash_first_frame_ms: Option<f32>,
+    /// The last stream had a grab of the desktop to refract.
+    backdrop_grab: bool,
+}
+
+/// A picture of the desktop behind the overlay, for the water to refract: a
+/// binary PPM (P6, maxval 255) of exactly the hero output's size, as RGBA
+/// bytes. `max_age` rejects a file older than that: a stale picture of the
+/// desktop must never be drawn. None if there is no usable file.
+fn read_backdrop(path: &std::path::Path, w: u32, h: u32, max_age: Option<std::time::Duration>) -> Option<Vec<u8>> {
+    if let Some(max) = max_age {
+        let age = std::fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()?;
+        if age > max {
+            return None;
+        }
+    }
+    let data = std::fs::read(path).ok()?;
+    let (dims, body) = ppm_header(&data)?;
+    if dims != (w, h) || body.len() != w as usize * h as usize * 3 {
+        eprintln!("spell-overlay: {}: {}x{} with {} bytes does not fit the {w}x{h} output; ignored", path.display(), dims.0, dims.1, body.len());
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(body.len() / 3 * 4);
+    for p in body.chunks_exact(3) {
+        rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
+    }
+    Some(rgba)
+}
+
+/// Size and pixel bytes of a binary PPM with maxval 255.
+fn ppm_header(data: &[u8]) -> Option<((u32, u32), &[u8])> {
+    let mut pos = 0;
+    let mut fields = Vec::new();
+    while fields.len() < 4 {
+        while pos < data.len() && data[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if data.get(pos) == Some(&b'#') {
+            while pos < data.len() && data[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        let start = pos;
+        while pos < data.len() && !data[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if start == pos {
+            return None;
+        }
+        fields.push(std::str::from_utf8(&data[start..pos]).ok()?);
+    }
+    if fields[0] != "P6" || fields[3] != "255" {
+        return None;
+    }
+    // One whitespace byte separates the header from the pixels.
+    Some(((fields[1].parse().ok()?, fields[2].parse().ok()?), data.get(pos + 1..)?))
 }
 
 fn percentile(v: &[f32], p: f32) -> Option<f32> {
@@ -536,6 +620,22 @@ impl App {
         self.stage.stop();
     }
 
+    /// The water is about to stream: take the picture of the desktop it
+    /// will refract, if something has just put one there (no older than
+    /// 10 s). Without one the liquid only bends the spell's own layers.
+    fn load_backdrop(&mut self) {
+        let grab = read_backdrop(&self.args.backdrop_file, self.renderer.w, self.renderer.h, Some(std::time::Duration::from_secs(10)));
+        let set = match &grab {
+            Some(rgba) => self.renderer.set_backdrop(Some((rgba, self.renderer.w, self.renderer.h))),
+            None if self.renderer.has_backdrop() => self.renderer.set_backdrop(None),
+            None => Ok(()),
+        };
+        if let Err(e) = set {
+            eprintln!("spell-overlay: backdrop not used: {e}");
+        }
+        self.stats.backdrop_grab = self.renderer.has_backdrop();
+    }
+
     fn write_telemetry(&self) {
         let s = &self.stats;
         let pct = |v: &[f32]| json!({"p50": percentile(v, 0.5), "p95": percentile(v, 0.95), "p99": percentile(v, 0.99), "max": percentile(v, 1.0), "frames": v.len()});
@@ -554,6 +654,16 @@ impl App {
                 "last_trail_onset_to_first_frame_ms": s.last_trail_first_frame_ms,
                 "last_burst_onset_ns": s.last_burst_ns,
                 "last_burst_onset_to_first_frame_ms": s.last_burst_first_frame_ms,
+            },
+            "water": {
+                "asset_tier": self.renderer.assets.water.as_ref().map(|f| f.tier.clone()),
+                "trails": s.water_trails,
+                "splashes": s.splashes,
+                "last_trail_onset_ns": s.last_water_trail_ns,
+                "last_trail_onset_to_first_frame_ms": s.last_water_trail_first_frame_ms,
+                "last_splash_onset_ns": s.last_splash_ns,
+                "last_splash_onset_to_first_frame_ms": s.last_splash_first_frame_ms,
+                "backdrop_grab": s.backdrop_grab,
             },
             "wind": {
                 "asset_tier": self.renderer.assets.wind.as_ref().map(|f| f.tier.clone()),
@@ -601,10 +711,46 @@ impl App {
             self.stage.preview_until_ns = 0;
             self.stage.fire.cancel(now_ns());
             self.stage.wind.cancel(now_ns());
+            self.stage.water.cancel(now_ns());
         }
         let has_fire = self.renderer.assets.fire.is_some();
         let has_wind = self.renderer.assets.wind.is_some();
+        let has_water = self.renderer.assets.water.is_some();
         for e in events {
+            if e.spell_id == SPELL_WATER {
+                if !has_water || self.stage.run.is_some() {
+                    continue;
+                }
+                let at = [e.origin_x_px, e.origin_y_px];
+                // param1 tells the timelines apart: 0 the stream, 1 the splash.
+                match (e.phase, e.param1 > 0.5) {
+                    (phase::SUSTAIN, false) => {
+                        // One element has the stage (they share the pool and the sprite list).
+                        if self.stage.fire.active() || self.stage.wind.active() {
+                            self.stage.fire.stop();
+                            self.stage.wind.stop();
+                            self.stage.fluid_on = false;
+                        }
+                        if !self.stage.water.active() {
+                            self.load_backdrop();
+                        }
+                        self.stage.water.ignite(e.timestamp_ns, at, e.seed);
+                        self.stats.water_trails += 1;
+                        self.stats.last_water_trail_ns = Some(e.timestamp_ns);
+                        self.stats.last_water_trail_first_frame_ms = None;
+                    }
+                    (phase::DECAY, false) => self.stage.water.extinguish(now_ns()),
+                    (phase::CAST_ONSET, true) => {
+                        self.stage.water.splash(e.timestamp_ns, at, e.intensity, e.seed, &self.rects);
+                        self.stats.splashes += 1;
+                        self.stats.last_splash_ns = Some(e.timestamp_ns);
+                        self.stats.last_splash_first_frame_ms = None;
+                    }
+                    (phase::CANCEL, _) => self.stage.water.cancel(now_ns()),
+                    _ => {}
+                }
+                continue;
+            }
             if e.spell_id == SPELL_WIND {
                 if !has_wind || self.stage.run.is_some() {
                     continue;
@@ -614,8 +760,9 @@ impl App {
                 match (e.phase, e.param1 > 0.5) {
                     (phase::SUSTAIN, false) => {
                         // One element has the stage (they share the grid and the pool).
-                        if self.stage.fire.active() {
+                        if self.stage.fire.active() || self.stage.water.active() {
                             self.stage.fire.stop();
+                            self.stage.water.stop();
                             self.stage.fluid_on = false;
                         }
                         self.stage.wind.ignite(e.timestamp_ns, at, e.seed);
@@ -644,8 +791,9 @@ impl App {
                 // param1 tells the timelines apart: 0 the trail, 1 the burst.
                 match (e.phase, e.param1 > 0.5) {
                     (phase::SUSTAIN, false) => {
-                        if self.stage.wind.active() {
+                        if self.stage.wind.active() || self.stage.water.active() {
                             self.stage.wind.stop();
+                            self.stage.water.stop();
                             self.stage.fluid_on = false;
                         }
                         self.stage.fire.ignite(e.timestamp_ns, at, e.seed);
@@ -672,6 +820,7 @@ impl App {
                 phase::TRACE_PREVIEW => {
                     self.stage.fire.cancel(now_ns());
                     self.stage.wind.cancel(now_ns());
+                    self.stage.water.cancel(now_ns());
                     self.stage.pointer = [e.origin_x_px, e.origin_y_px];
                     self.stage.preview_until_ns = now_ns() + PREVIEW_HOLD_NS;
                 }
@@ -690,7 +839,9 @@ impl App {
         }
         // After the events, so a stroke that starts in this batch is laid out.
         for p in path {
-            if self.stage.wind.active() {
+            if self.stage.water.active() {
+                self.stage.water.pointer(p.timestamp_ns, [p.x_px, p.y_px], [p.vx_px_s, p.vy_px_s]);
+            } else if self.stage.wind.active() {
                 self.stage.wind.pointer(p.timestamp_ns, [p.x_px, p.y_px], [p.vx_px_s, p.vy_px_s]);
             } else if p.context_flags & ctx::CHANNELING != 0 || self.stage.fire.channeling() {
                 self.stage.fire.pointer(p.timestamp_ns, [p.x_px, p.y_px], [p.vx_px_s, p.vy_px_s]);
@@ -733,7 +884,14 @@ impl App {
 
         let fire_meta = self.renderer.assets.fire.as_ref().map(|f| (f.plume.native_fps, f.burst.frame_count));
         let wind_meta = self.renderer.assets.wind.as_ref().map(|f| (f.ribbon.native_fps, f.slash.frame_count));
-        let p = self.stage.plan(now, self.renderer.assets.rift.frame_count, fire_meta, wind_meta);
+        let water_meta = self.renderer.assets.water.as_ref().map(|f| (f.stream.native_fps, f.splash.frame_count));
+        let p = self.stage.plan(now, self.renderer.assets.rift.frame_count, fire_meta, wind_meta, water_meta);
+        if let Some(ms) = self.stage.water.trail_first_frame_ms {
+            self.stats.last_water_trail_first_frame_ms.get_or_insert(ms);
+        }
+        if let Some(ms) = self.stage.water.burst.as_ref().and_then(|b| b.first_frame_ms) {
+            self.stats.last_splash_first_frame_ms.get_or_insert(ms);
+        }
         if let Some(ms) = self.stage.wind.trail_first_frame_ms {
             self.stats.last_wind_trail_first_frame_ms.get_or_insert(ms);
         }
@@ -774,7 +932,17 @@ fn offscreen(args: &Args, dir: &std::path::Path) -> Result<(), String> {
     let mut stage = Stage::default();
     stage.fire.set_scale(h as f32);
     stage.wind.set_scale(h as f32);
+    stage.water.set_scale(h as f32);
     let base = 1_000_000_000u64;
+    let water_meta = r.assets.water.as_ref().map(|f| (f.stream.native_fps, f.splash.frame_count));
+    // 03_water_refraction: likewise (stream from 0, splash on the border
+    // where the plunge stops, out 250 ms after the pointer rests).
+    let water_path = (args.spell == SPELL_WATER).then(|| WaterPath::new(w as f32, h as f32, args.seed));
+    let water_samples = water_path.map(|p| p.samples()).unwrap_or_default();
+    let grab = if args.spell == SPELL_WATER { read_backdrop(&args.backdrop_file, w, h, None) } else { None };
+    if let Some(rgba) = &grab {
+        r.set_backdrop(Some((rgba, w, h)))?;
+    }
     let fire_meta = r.assets.fire.as_ref().map(|f| (f.plume.native_fps, f.burst.frame_count));
     let wind_meta = r.assets.wind.as_ref().map(|f| (f.ribbon.native_fps, f.slash.frame_count));
     // 02_wind_smoke: likewise (smoke streams from 0, slash where the stroke
@@ -797,6 +965,11 @@ fn offscreen(args: &Args, dir: &std::path::Path) -> Result<(), String> {
             return Err("the 02_wind_smoke asset set is not loaded".into());
         }
         stage.wind.ignite(base, [s.x, s.y], args.seed);
+    } else if let Some(s) = water_samples.first() {
+        if water_meta.is_none() {
+            return Err("the 03_water_refraction asset set is not loaded".into());
+        }
+        stage.water.ignite(base, [s.x, s.y], args.seed);
     } else {
         let cast = Cast { origin: [w as f32 * 0.5, h as f32 * 0.5], bbox_h: 560.0, intensity: 1.0, rotation: 0.0, seed: args.seed };
         stage.start(cast, base);
@@ -850,10 +1023,34 @@ fn offscreen(args: &Args, dir: &std::path::Path) -> Result<(), String> {
                 stage.wind.extinguish(now);
             }
         }
+        if let Some(path) = &water_path {
+            let ts = (i * step_ns) as f64 * 1e-9;
+            while next_sample < water_samples.len() && water_samples[next_sample].t <= ts {
+                let (s, q) = (water_samples[next_sample], water_samples[next_sample.saturating_sub(1)]);
+                let rate = path.rate_hz as f32;
+                stage.water.pointer(base + (s.t * 1e9) as u64, [s.x, s.y], [(s.x - q.x) * rate, (s.y - q.y) * rate]);
+                next_sample += 1;
+            }
+            if !burst_sent && ts >= waterpath::T_SPLASH {
+                burst_sent = true;
+                // As the daemon does: the stroke's end snapped onto the window's
+                // top border if a stand-in window is there; intensity from the
+                // plunge's speed (about 3700 px/s).
+                let rects: Vec<[f32; 4]> = args.rects.iter().map(|r| [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]).collect();
+                let e = path.strike();
+                let k = h as f32 / 2160.0;
+                let top = rects.iter().filter(|r| e.0 >= r[0] && e.0 <= r[0] + r[2] && e.1 >= r[1] - 120.0 * k && e.1 <= r[1] + 40.0 * k).map(|r| r[1]).next();
+                stage.water.splash(base + (waterpath::T_SPLASH * 1e9) as u64, [e.0, top.unwrap_or(e.1)], 1.55, args.seed, &args.rects);
+            }
+            if !out_sent && ts >= waterpath::T_RELEASE + 0.25 {
+                out_sent = true;
+                stage.water.extinguish(now);
+            }
+        }
         if !stage.active(now) {
             idle_at.get_or_insert(t);
         }
-        let p = stage.plan(now, r.assets.rift.frame_count, fire_meta, wind_meta);
+        let p = stage.plan(now, r.assets.rift.frame_count, fire_meta, wind_meta, water_meta);
         // Key frames: the first step at or past each key time.
         let key = args.keys.iter().copied().find(|k| t + 0.5 / 120.0 >= *k && !keys.iter().any(|(q, _): &(f32, f64)| q == k));
         let rects = rects_once.take();
@@ -916,14 +1113,15 @@ fn main() {
     let gpu = gpu::Gpu::new().unwrap_or_else(|e| die(&e));
     let assets = assets::Assets::load(&gpu, &args.assets).unwrap_or_else(|e| die(&e));
     eprintln!(
-        "spell-overlay: {} on {}x{} ({}), assets tier {} (01_fire: {}, 02_wind_smoke: {})",
+        "spell-overlay: {} on {}x{} ({}), assets tier {} (01_fire: {}, 02_wind_smoke: {}, 03_water_refraction: {})",
         gpu.device_name,
         info.w,
         info.h,
         args.hero,
         assets.tier,
         assets.fire.as_ref().map(|f| f.tier.as_str()).unwrap_or("not loaded"),
-        assets.wind.as_ref().map(|f| f.tier.as_str()).unwrap_or("not loaded")
+        assets.wind.as_ref().map(|f| f.tier.as_str()).unwrap_or("not loaded"),
+        assets.water.as_ref().map(|f| f.tier.as_str()).unwrap_or("not loaded")
     );
     let mut renderer = Renderer::new(gpu, assets, info.w, info.h).unwrap_or_else(|e| die(&e));
     renderer.hdr_peak = (args.peak_nits / args.sdr_white_nits).max(1.0);
@@ -951,6 +1149,7 @@ fn main() {
     };
     app.stage.fire.set_scale(app.renderer.h as f32);
     app.stage.wind.set_scale(app.renderer.h as f32);
+    app.stage.water.set_scale(app.renderer.h as f32);
     app.write_telemetry();
 
     loop {

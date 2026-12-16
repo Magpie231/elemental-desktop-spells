@@ -6,6 +6,7 @@
 use bytemuck::{Pod, Zeroable};
 
 pub mod firepath;
+pub mod waterpath;
 pub mod windpath;
 pub mod sock;
 
@@ -123,9 +124,10 @@ pub mod phase {
 pub const SPELL_KONSOLE_SUMMON: u16 = 0;
 pub const SPELL_FIRE: u16 = 1;
 pub const SPELL_WIND: u16 = 2;
+pub const SPELL_WATER: u16 = 3;
 
 /// Asset directory of each spell, indexed by `spell_id`.
-pub const SPELL_DIRS: [&str; 3] = ["00_konsole_summon", "01_fire", "02_wind_smoke"];
+pub const SPELL_DIRS: [&str; 4] = ["00_konsole_summon", "01_fire", "02_wind_smoke", "03_water_refraction"];
 
 /// `spell_id` for an asset directory name or a bare number.
 pub fn spell_from_name(name: &str) -> Option<u16> {

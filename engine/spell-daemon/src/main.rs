@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use spell_daemon::bridge::{Bridge, BridgeEvt};
 use spell_daemon::fire;
+use spell_daemon::water;
 use spell_daemon::wind;
 use spell_daemon::fusion::Fusion;
 use spell_daemon::gesture::{self, Cast, Outcome, Recognizer, MODE_BARE, MODE_CHORD, P2};
@@ -22,7 +23,7 @@ use spell_daemon::timeline::{self, Running, Step};
 use spell_daemon::world::World;
 use spell_daemon::{server, Evt};
 use spell_ipc::sock::{self, Conn, Listener};
-use spell_ipc::{buttons, ctx, fnv1a64, now_ns, phase, InhibitorStatePayload, Msg, PointerSamplePayload, SpellEventPayload, SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WIND};
+use spell_ipc::{buttons, ctx, fnv1a64, now_ns, phase, InhibitorStatePayload, Msg, PointerSamplePayload, SpellEventPayload, SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WATER, SPELL_WIND};
 
 /// Pointer samples go out at most this often (1000 Hz); faster devices are coalesced.
 const MIN_SAMPLE_NS: u64 = 900_000;
@@ -39,7 +40,7 @@ struct Args {
     audio: bool,
     evdev: bool,
     assets: PathBuf,
-    /// The channelled element at start: `SPELL_FIRE` or `SPELL_WIND`.
+    /// The channelled element at start: `SPELL_FIRE`, `SPELL_WIND` or `SPELL_WATER`.
     element: u16,
 }
 
@@ -48,7 +49,7 @@ fn usage() -> ! {
         "spell-daemon [options]\n\
          \x20 --hero NAME        hero output (default DP-1)\n\
          \x20 --chord side|rmb|none  drag-chord button (default side = BTN_SIDE)\n\
-         \x20 --element fire|wind  what a channelled stroke conjures (default fire;\n\
+         \x20 --element fire|wind|water  what a channelled stroke conjures (default fire;\n\
          \x20                    change it later with: spell-ctl element NAME)\n\
          \x20 --summon-cmd CMD   command spawned on cast (default: konsole)\n\
          \x20 --no-spawn         do not spawn anything on cast\n\
@@ -118,12 +119,17 @@ struct ActiveCast {
     target_hash: u64,
 }
 
-/// `fire`, `wind` or a spell directory name to the channelled element.
+fn is_element(spell: u16) -> bool {
+    spell == SPELL_FIRE || spell == SPELL_WIND || spell == SPELL_WATER
+}
+
+/// `fire`, `wind`, `water` or a spell directory name to the channelled element.
 fn element_from(name: &str) -> Option<u16> {
     match name {
         "fire" => Some(SPELL_FIRE),
         "wind" | "smoke" => Some(SPELL_WIND),
-        n => spell_ipc::spell_from_name(n).filter(|s| *s == SPELL_FIRE || *s == SPELL_WIND),
+        "water" => Some(SPELL_WATER),
+        n => spell_ipc::spell_from_name(n).filter(|s| is_element(*s)),
     }
 }
 
@@ -194,6 +200,9 @@ struct Core {
     slash: wind::Slash,
     slashes: u64,
     last_slash: Value,
+    plunge: water::Plunge,
+    splashes: u64,
+    last_splash: Value,
     // casts
     cast: Option<ActiveCast>,
     summon_target: u64,
@@ -338,6 +347,9 @@ impl Core {
         let slash = if fire_on && element == SPELL_WIND {
             self.slash.scale = 2160.0 / self.world.hero_size_px().1.max(1.0);
             self.slash.push(t_ns as f64 * 1e-9, (x, y), d.speed(), fire_eligible || fire_chord)
+        } else if fire_on && element == SPELL_WATER {
+            self.plunge.scale = 2160.0 / self.world.hero_size_px().1.max(1.0);
+            self.plunge.push(t_ns as f64 * 1e-9, (x, y), d.speed(), fire_eligible || fire_chord)
         } else {
             None
         };
@@ -379,7 +391,11 @@ impl Core {
             self.on_fire(a, t_ns, (x, y), d.speed());
         }
         if let Some(h) = slash {
-            self.on_slash(h, t_ns);
+            if element == SPELL_WATER {
+                self.on_splash(h, t_ns);
+            } else {
+                self.on_slash(h, t_ns);
+            }
         }
 
         if only.is_some_and(|s| s != SPELL_KONSOLE_SUMMON) {
@@ -480,8 +496,42 @@ impl Core {
         eprintln!("spell-daemon: wind slash {}", self.last_slash);
     }
 
+    /// Crown Splash: the stroke `h` just ended at `t_ns`. Struck just above
+    /// a window, it lands on that window's top border.
+    fn on_splash(&mut self, h: wind::Hit, t_ns: u64) {
+        let seed = self.fire_seed(t_ns);
+        let intensity = (h.speed / 2400.0).clamp(0.0, 2.0);
+        let (width, height) = self.world.hero_size_px();
+        let rects: Vec<[f32; 4]> = self
+            .world
+            .rects(0)
+            .iter()
+            .filter(|r| r.output_id == 0 && r.flags & spell_ipc::winflag::COLLIDER_ENABLED != 0)
+            .map(|r| [r.x_px as f32, r.y_px as f32, r.w_px as f32, r.h_px as f32])
+            .collect();
+        let (origin, on_border) = water::snap_to_top_border(h.to, &rects, height / 2160.0);
+        let angle = h.dir.1.atan2(h.dir.0);
+        // Audio first: it has the tightest budget (25 ms to onset).
+        self.sfx.cast(SPELL_WATER, (origin.0 / width).clamp(0.0, 1.0), seed, intensity);
+        let id = self.next_cast_id;
+        self.next_cast_id += 1;
+        for (i, ph) in [(1, phase::CAST_ONSET), (2, phase::IMPACT)] {
+            let mut e = self.fire_event(id, i, ph, t_ns, origin, seed, intensity, water::SPLASH_END_S as f32, true);
+            e.param0 = angle;
+            self.broadcast(&Msg::Event(e));
+        }
+        self.fire_burst = Some(FireBurst { decay_s: water::SPLASH_DECAY_S, end_s: water::SPLASH_END_S, angle, id, t0_ns: t_ns, seed, origin, intensity, decay_sent: false });
+        self.splashes += 1;
+        self.last_splash = json!({
+            "id": id, "t_ns": t_ns, "seed": seed, "origin_px": [origin.0, origin.1], "stroke_end_px": [h.to.0, h.to.1], "on_window_top_border": on_border,
+            "direction": [h.dir.0, h.dir.1], "stroke_ms": h.duration_s * 1e3, "speed_px_s_at_2160p": h.speed,
+            "replay": self.replay.is_some(),
+        });
+        eprintln!("spell-daemon: crown splash {}", self.last_splash);
+    }
+
     /// Time-driven half: the idle dwell, a stroke that stopped dead, and the
-    /// burst's (or slash's) Decay step.
+    /// burst's (or slash's, or splash's) Decay step.
     fn advance_fire(&mut self, now: u64) {
         if let Some(fire::Action::Extinguish) = self.fire.tick(now as f64 * 1e-9) {
             self.on_fire(fire::Action::Extinguish, now, self.last_pos_px, 0.0);
@@ -489,6 +539,11 @@ impl Core {
         if self.element == SPELL_WIND && self.cast.is_none() && !self.inhibited() {
             if let Some(h) = self.slash.tick(now as f64 * 1e-9) {
                 self.on_slash(h, now);
+            }
+        }
+        if self.element == SPELL_WATER && self.cast.is_none() && !self.inhibited() {
+            if let Some(h) = self.plunge.tick(now as f64 * 1e-9) {
+                self.on_splash(h, now);
             }
         }
         if let Some(b) = self.fire_burst.as_mut() {
@@ -521,6 +576,7 @@ impl Core {
         }
         self.fire.reset();
         self.slash.reset();
+        self.plunge.reset();
         self.fire_burst = None;
     }
 
@@ -830,6 +886,13 @@ impl Core {
             "cooldown": self.recog.in_cooldown(now_ns() as f64 * 1e-9),
             "last_cast": self.last_cast,
             "element": SPELL_DIRS[self.element as usize],
+            "water": {
+                "channeling": self.element == SPELL_WATER && self.fire.channeling(),
+                "splash_active": self.element == SPELL_WATER && self.fire_burst.is_some(),
+                "splashes": self.splashes,
+                "cooldown": self.plunge.in_cooldown(now_ns() as f64 * 1e-9),
+                "last_splash": self.last_splash,
+            },
             "wind": {
                 "channeling": self.element == SPELL_WIND && self.fire.channeling(),
                 "slash_active": self.element == SPELL_WIND && self.fire_burst.is_some(),
@@ -880,7 +943,7 @@ impl Core {
                     self.cancel_fire();
                     let spell = v["spell"].as_str().and_then(spell_ipc::spell_from_name);
                     // A replay of the other element conjures that one, then hands back.
-                    if let Some(e) = spell.filter(|s| (*s == SPELL_FIRE || *s == SPELL_WIND) && *s != self.element) {
+                    if let Some(e) = spell.filter(|s| is_element(*s) && *s != self.element) {
                         self.element_restore.get_or_insert(self.element);
                         self.element = e;
                     }
@@ -1027,6 +1090,9 @@ impl Core {
         if let Some(d) = self.slash.deadline() {
             until((d * 1e9) as u64 + 1_000_000);
         }
+        if let Some(d) = self.plunge.deadline() {
+            until((d * 1e9) as u64 + 1_000_000);
+        }
         if let Some(b) = &self.fire_burst {
             until(b.t0_ns + ((if b.decay_sent { b.end_s } else { b.decay_s }) * 1e9) as u64);
         }
@@ -1126,6 +1192,9 @@ fn main() {
         slash: wind::Slash::default(),
         slashes: 0,
         last_slash: Value::Null,
+        plunge: water::Plunge::default(),
+        splashes: 0,
+        last_splash: Value::Null,
         cast: None,
         summon_target: 0,
         next_cast_id: 1,

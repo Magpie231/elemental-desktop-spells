@@ -16,6 +16,7 @@ layout(binding = 2) uniform sampler2D texEmissive; // BC6H premultiplied linear 
 layout(binding = 3) uniform sampler2D texMv;       // RG motion vectors
 layout(binding = 5) uniform sampler2D blackbody;   // 256x4, 800 K .. 6500 K
 layout(binding = 6) uniform sampler2D dye;         // fluid: R density, G heat
+layout(binding = 7) uniform sampler2D mask;        // window colliders: 1 inside a window
 
 layout(location = 0) in vec2 vUv;
 layout(location = 1) in vec2 vWorld;
@@ -75,7 +76,11 @@ void main() {
 
     // Soft edge: the quad's corners never show.
     float edge = pc.rect.y > 0.0 ? 1.0 - smoothstep(1.0 - pc.rect.y, 1.0, length(vUv * 2.0 - 1.0)) : 1.0;
-    float alpha = rlt.a * pc.rect.z * edge;
+    // Soot is matter and stops at a window like the fluid's smoke does: its
+    // coverage is cut at the colliders, so a cooled sprite never darkens the
+    // window it overlaps. Light is not cut (the glow below still crosses).
+    float open = 1.0 - smoothstep(0.05, 0.6, texture(mask, vWorld / pc.heroPx).r);
+    float alpha = rlt.a * pc.rect.z * edge * open;
 
     // Thermal colour: LUT at the baked temperature, cooled by the sprite and
     // heated by the fluid; emission strength from the HDR atlas.

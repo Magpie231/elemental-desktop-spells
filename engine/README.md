@@ -15,7 +15,7 @@ Runtime for Elemental Desktop Spells (owner: Fable 5.2). A Cargo workspace:
 
 ```sh
 cd engine
-cargo test                 # 89 tests, no compositor, GPU or sound card needed
+cargo test                 # 103 tests, no compositor, GPU or sound card needed
 cargo build --release
 target/release/spell-daemon --assets ../assets
 target/release/spell-overlay --assets ../assets
@@ -219,7 +219,7 @@ spell-ctl replay [--seed N] [--variant 1..4] [--x PX --y PX] [--height PX]
                  [--aspect R] [--duration S] [--respect-windows] [--json]
 spell-ctl replay --spell 01_fire [--seed N] [--json]
 spell-ctl replay --spell 02_wind_smoke [--seed N] [--json]
-spell-ctl element fire|wind      # which element the stance chord channels
+spell-ctl element fire|wind|water  # which element the stance chord channels
 spell-ctl sweep [--spell S] [--from X --to X] [--duration S]
 spell-ctl cast [--x PX --y PX]
 spell-ctl reload-assets
@@ -441,3 +441,93 @@ fluid layers were absent from those takes.)
 
 **Not verified here**: the look in HDR on the real output (captures are the
 SDR path), and gestures from a real mouse (all timing comes from replays).
+
+## 03_water_refraction: Hydromancy
+
+Spell id 3, the third **element** of the channelling mechanism described
+under 02_wind_smoke: `spell-daemon --element water`, `spell-ctl element
+water`, and a replay with `--spell 03_water_refraction` switches for its own
+duration. The summon's offscreen keyframes are still bit-identical to
+Sprint 0's and the wind's and fire's to their own (apart from the two Stage 2
+fixes at the end of this section).
+
+**Crown Splash** (`spell-daemon/src/water.rs`, pure and unit-tested). A
+stroke is the stretch of motion at or above 1800 px/s (at 2160p), ending when
+the speed halves or no sample arrives for 12 ms. When it ends it is a splash
+if it lasted 50 to 300 ms, was straight (chord / path >= 0.90), the stream
+was channelling, 0.80 s have passed since the last one, and it was either a
+plunge (pointing down: direction y >= 0.70) or a sharp stop (full speed no
+more than 20 ms before the end). The splash goes off where the stroke ended;
+if that is within 120 px above or 40 px below a window's top border (2160p)
+and inside its width, it is moved onto the border. Like the Wind Slash it is
+recognised at the end of the stroke.
+
+Events carry `spell_id = 3` and the `param1` convention of the other
+elements: 0 is the stream (`Sustain` / `Decay`), 1 is the splash (`CastOnset`
+and `Impact` together, `Decay` 0.90 s later; the timeline ends at 1.40 s).
+`status` has a `water` object.
+
+**Replay** (`spell-ipc/src/waterpath.rs`): a 620 px arc (at 2160p) across the
+middle of the output from 0.00 to 0.48 s, then 380 px straight down from 0.49
+to 0.59 s, stopping 8 px above the top border of the neighbouring window
+(`waterpath::NEIGHBOUR`: x 50 %, y 56 %, 32 % x 36 % of the output). The
+splash goes off at 0.60 s; the chord is released at 0.62 s.
+
+**Audio**: `assets/03_water_refraction/audio` is a fourth bank with its own
+mixer (`Profile::WATER`): the stream bed loops while channelling, the splash
+plays onset, sub and whoosh together, its tail crossfades in from 0.05 to
+0.85 s and everything of the splash is silent by 1.40 s.
+
+**Picture** (`spell-overlay/src/hydro.rs`; shaders `water_*.vert/frag`,
+`water_body.glsl`):
+
+| Layer | From |
+| :--- | :--- |
+| Stream | `flipbooks.water_stream` puffs laid every 48 px of travel and turned along the stroke |
+| Crown | `flipbooks.water_splash`, its 64 frames mapped over the 1.40 s, standing on the border it struck and clipped below it |
+| Droplets | 200 to 320 `flipbooks.water_droplets` particles thrown up from the strike, plus a few shed along the stream; gravity 4200 px/s2 (2160p), no fluid drag; on a window's top edge they rebound with restitution 0.35 to 0.45 and a sideways scatter (`particles.comp`) |
+| Refraction | the same sprites are drawn a second time into a half-resolution "wet" target as screen-space normal x thickness (the atlases' animated BC5 normals, OpenGL Y-up, green negated). The composite pass shifts what is behind the water by it, up to 68 px (2160p), plus the scrolling `pbr_sets.water_surface.ripple_normal` |
+| Glints | `water_caustics.ktx2` under the liquid, and the BC6H emissive atlases for the specular highlights; the body itself is drawn at low opacity with a faint tint |
+| Border reflection | `water_rim.frag`: a strip along the struck window's top border, driven by the ripple normal and the caustics map, spreading from the strike and gone by 2.00 s |
+
+**What is behind the water.** A layer-shell client cannot read the desktop
+under it. The overlay therefore refracts a *photograph* of the desktop if it
+is given one: a binary PPM of exactly the output's size at
+`$XDG_RUNTIME_DIR/elemental-spells/backdrop.ppm` (`--backdrop-file PATH`),
+read when a stream starts and ignored if older than 10 s. Where the water is,
+the bent photograph is drawn under the overlay's own layers; elsewhere the
+layer stays transparent. `tools/capture_composite.sh` takes that photograph
+with KWin's ScreenShot2 just before the replay. Nothing in this repository
+writes the file on a real session, so there the layer stays transparent and
+the liquid bends only the spell's own layers (stream, crown, caustics,
+reflection). The photograph is a still: a desktop that changes during the
+spell is not followed.
+
+**Harness.** `tools/replay_gesture.sh --spell 03_water_refraction` and
+`tools/capture_composite.sh --spell 03_water_refraction`; the latter uses
+`tools/qa_window.py backdrop grid` (grid and ruler lines on the split
+backdrop) and measures the bending on those lines, the droplets along the
+window's top border, the reflection on it, and that nothing gets darker on
+the light half.
+
+**Stage 2 fixes carried on this branch.** 01_fire: `fire_flipbook.frag` now
+cuts a sprite's soot coverage at the window colliders. Its emission is not
+cut, but in the nested take the compositor showed nothing of the fireball
+over the window (light with no coverage under it is not drawn there), so the
+burst ends at the window's edge. The composite report measures the 40 columns just inside the
+window through the whole decay. 02_wind_smoke: the slipstream's normal map
+now travels *with* the slash (`composite.frag` subtracts the scroll offset;
+the fire's haze passes (0, -1) and rises as before).
+
+**Not captured yet**: the live benchmark (`tools/replay_gesture.sh`) for
+this spell, and with it `capture.mp4`, the `t_*` keyframes,
+`pan_loop_verify.wav` and every live number (GPU p99 on the real output,
+audio onset, pan and loop, inhibitor). `qa/03_water_refraction` holds the
+nested composite take only. The `capture.mp4` and `t_*` keyframes of 01_fire
+and 02_wind_smoke predate the two fixes above.
+
+**Not verified here**: the look in HDR on the real output, gestures from a
+real mouse, single droplets rebounding (seen in the takes, not measured), and
+the direction of the wind's lensing in a picture (changed by sign, not
+measured). The reflection's spread along the border is a timed envelope, not
+driven by where droplets land.

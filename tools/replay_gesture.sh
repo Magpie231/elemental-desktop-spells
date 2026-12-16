@@ -4,6 +4,7 @@
 #   tools/replay_gesture.sh --spell 00_konsole_summon --seed 4201 [--out-dir qa/00_konsole_summon]
 #   tools/replay_gesture.sh --spell 01_fire --seed 4301 [--out-dir qa/01_fire]
 #   tools/replay_gesture.sh --spell 02_wind_smoke --seed 4401 [--out-dir qa/02_wind_smoke]
+#   tools/replay_gesture.sh --spell 03_water_refraction --seed 4501 [--out-dir qa/03_water_refraction]
 #       [--capture auto|wf-recorder|offscreen] [--summon] [--keep-running]
 #       [--gpu-wait SECONDS] [--allow-busy-gpu]
 #
@@ -75,6 +76,7 @@ case "$spell" in
     00_konsole_summon) keys="0.0 0.2 0.5 1.0 2.0" ;;
     01_fire) keys="0.0 0.2 0.5 0.8 1.0 2.0" ;;
     02_wind_smoke) keys="0.0 0.3 0.6 0.8 1.2 2.0" ;;
+    03_water_refraction) keys="0.0 0.3 0.6 0.8 1.2 2.0" ;;
     *) die "spell '$spell' is not implemented in the engine" ;;
 esac
 case "$seed" in ''|*[!0-9]*) die "--seed must be a non-negative integer" ;; esac
@@ -459,6 +461,10 @@ ALIGN
     # 02_wind_smoke: the window whose top-left corner the sweep grazes
     # (spell-ipc windpath::NEIGHBOUR: 56 %, 48 %, 30 % x 42 %).
     [ "$spell" != 02_wind_smoke ] || off_args+=(--rects "$((hw * 56 / 100)),$((hh * 48 / 100)),$((hw * 30 / 100)),$((hh * 42 / 100))")
+    # 03_water_refraction: the window whose top border the plunge strikes
+    # (spell-ipc waterpath::NEIGHBOUR: 50 %, 56 %, 32 % x 36 %). No picture
+    # of a desktop is handed over: this is the transparent-layer path.
+    [ "$spell" != 03_water_refraction ] || off_args+=(--rects "$((hw * 50 / 100)),$((hh * 56 / 100)),$((hw * 32 / 100)),$((hh * 36 / 100))" --backdrop-file "$work/no-backdrop.ppm")
     "$bin/spell-overlay" --assets "$repo/assets" --offscreen "$work/offscreen" --size "${hw}x${hh}" --seed "$seed" "${off_args[@]}" --raw-video "$work/video.fifo" >/dev/null \
         || die "offscreen render failed: $(tail -n 5 "$work/encoder.log")"
     wait "$encoder" || die "ffmpeg could not encode capture.mp4"
@@ -484,9 +490,11 @@ tick = os.sysconf("SC_CLK_TCK")
 stroke0 = replay["cast_onset_unix"] - (replay["cast_onset_ns"] - replay["stroke_start_ns"]) * 1e-9
 # `fire` marks the channelled spells (a trail with a cast inside its timeline);
 # `wind` the one whose cast is the Wind Slash instead of the Ignition Burst.
+# `water` the one whose cast is the Crown Splash.
 wind = spell == "02_wind_smoke"
-fire = spell == "01_fire" or wind
-cast_name = "Wind Slash" if wind else "Ignition Burst"
+water = spell == "03_water_refraction"
+fire = spell == "01_fire" or wind or water
+cast_name = "Crown Splash" if water else "Wind Slash" if wind else "Ignition Burst"
 # Where CastOnset sits on the spell's timeline (the fire's is the Ignition Burst).
 onset_at = replay.get("burst_at_s") or 0.0
 
@@ -695,7 +703,7 @@ def pan_loop():
     r = {
         "file": "pan_loop_verify.wav",
         "what": "spell-ctl sweep: pointer moved in a straight line (eased in and out) from 10 % to 90 % of the hero output's width in 3.2 s with "
-                + ("the stance chord held, so the gale (loop_bed.wav) is channelled throughout; " if wind else "the fire stance chord held, so the flame roar (loop_bed.wav) is channelled throughout; " if fire else "the trace bed (loop_bed.wav) held; ") +
+                + ("the stance chord held, so the stream (loop_bed.wav) is channelled throughout; " if water else "the stance chord held, so the gale (loop_bed.wav) is channelled throughout; " if wind else "the fire stance chord held, so the flame roar (loop_bed.wav) is channelled throughout; " if fire else "the trace bed (loop_bed.wav) held; ") +
 "recorded from spell-daemon's own PipeWire stream. Levels are measured inside the sweep only; the file runs on a little past it.",
         "sustained_s": round((b - a) / rate, 3),
         "bed_loop_wraps_during_sweep": sweep.get("bed_wraps"),
@@ -791,8 +799,19 @@ checks = {
     "inhibitor_self_test": inhibitor["pass"],
     "replay_cast": bool(replay["cast"]),
 }
-ov_fire = ov.get("wind" if wind else "fire") or {}
-if wind:
+ov_fire = ov.get("water" if water else "wind" if wind else "fire") or {}
+if water:
+    ov_fire = dict(ov_fire, last_burst_onset_to_first_frame_ms=ov_fire.get("last_splash_onset_to_first_frame_ms"))
+    # SPEC 03 section 3: the splash goes off at 0.60 s, on the window's top
+    # border, and everything is gone by 2.00 s.
+    checks["splash_at_0.60s"] = replay.get("burst_at_s") is not None and abs(replay["burst_at_s"] - 0.60) <= 0.02
+    budgets["splash_at_s"] = "0.60 +- 0.02"
+    # The live desktop has no window where the replay strikes, so there the
+    # splash stays where the plunge stopped (8 px, at 2160p, above where the
+    # border would be); with a window there it is on the border.
+    want, got = replay.get("path_splash_origin_px") or [0, 0], replay.get("splash_origin_px") or [1e9, 1e9]
+    checks["splash_where_the_plunge_stopped"] = abs(got[0] - want[0]) <= 2.0 and -10.0 * hh / 2160.0 <= got[1] - want[1] <= 1.0
+elif wind:
     ov_fire = dict(ov_fire, last_burst_onset_to_first_frame_ms=ov_fire.get("last_slash_onset_to_first_frame_ms"))
     # SPEC 02 section 3: the slash launches at 0.60 s and everything is gone by 2.00 s.
     checks["slash_at_0.60s"] = replay.get("burst_at_s") is not None and abs(replay["burst_at_s"] - 0.60) <= 0.02
@@ -866,10 +885,15 @@ report = {
         "rtpc_snapshots": snaps,
     },
     "gesture": ({
-        "what": ("curved channelling sweep with the stance chord (BTN_EXTRA) held, 0.00-0.48 s, grazing the top-left corner of the neighbouring window, "
+        "what": ("flowing arc with the stance chord (BTN_EXTRA) held, 0.00-0.48 s, across the middle of the output, then a plunge straight down "
+                 "(0.49-0.59 s, about 3700 px/s at 2160p) that stops dead where the neighbouring window's top border is in the composite take; "
+                 "its end sets off the Crown Splash") if water else
+                ("curved channelling sweep with the stance chord (BTN_EXTRA) held, 0.00-0.48 s, grazing the top-left corner of the neighbouring window, "
                  "then a straight diagonal stroke (0.49-0.59 s, about 4000 px/s at 2160p) whose end launches the Wind Slash along it") if wind else
                 "S-curve channelling sweep with the fire stance chord (BTN_EXTRA) held, 0.00-0.65 s, then a whip-flick whose reversal sets off the Ignition Burst",
         **({"slash_direction": replay.get("slash_direction"), "neighbour_window_px": replay.get("neighbour_window_px")} if wind else {}),
+        **({"splash_origin_px": replay.get("splash_origin_px"), "window_top_border_there_in_the_composite_take_px": replay.get("path_splash_origin_px"),
+            "neighbour_window_px_in_the_composite_take": replay.get("neighbour_window_px")} if water else {}),
         "samples": replay["samples"],
         "rate_hz": replay["rate_hz"],
         "trail_ignited_at_stroke_s": round((replay["timeline_start_ns"] - replay["stroke_start_ns"]) * 1e-9, 4),
@@ -902,7 +926,10 @@ report = {
             "rendered offscreen over black through the SDR path at a fixed 120 Hz step for the same seed; windows, the Konsole summon and HDR "
             "are not in it. The audio is what spell-daemon played during the live replay, recorded from its own PipeWire stream and anchored "
             "on its onset hit (see audio_alignment)" + ("; the window whose border catches the rim light is a stand-in rect given to the renderer "
-            "(offscreen_render.window_rects_px), drawn by nothing, so only its lit border shows." if fire and not wind else
+            "(offscreen_render.window_rects_px), drawn by nothing, so only its lit border shows." if fire and not wind and not water else
+            "; the window the splash stands on is a stand-in rect given to the renderer (offscreen_render.window_rects_px), drawn by nothing: "
+            "it shows as the line the crown stands on, the droplets bounce off and the ripple reflection runs along. No picture of a desktop is "
+            "handed to the renderer here, so the liquid bends only the spell's own layers; desktop pixels bent by the water are in capture_composite.mp4." if water else
             "; the window the smoke goes around is a stand-in rect given to the renderer (offscreen_render.window_rects_px), drawn by nothing: "
             "it shows as the straight edges where the smoke stops." if wind else "; what sounded before CastOnset is not in the file.")
         ),

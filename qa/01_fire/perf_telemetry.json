@@ -763,6 +763,7 @@
       "burst_picture_within_25ms_of_burst_audio": true,
       "rim_light_on_neighbour_border": true,
       "window_interior_untouched_after_fireball": true,
+      "no_soot_on_the_window_interior_strip": true,
       "clean_at_2.00s": true,
       "audio_recorded": true
     },
@@ -771,13 +772,13 @@
       "clock": "CLOCK_MONOTONIC, milliseconds after the trail ignites (the timeline's zero)",
       "stroke_start": 0.0,
       "trail_ignited": 0.0,
-      "overlay_surface_mapped": 0.99,
-      "trail_first_frame": 0.9912970066070557,
-      "click_sent": 288.1,
-      "click_received_by_neighbour": 310.17,
+      "overlay_surface_mapped": 0.92,
+      "trail_first_frame": 0.9284520149230957,
+      "click_sent": 265.77,
+      "click_received_by_neighbour": 286.8,
       "ignition_burst": 697.0,
-      "burst_first_audio_sample_rendered": 705.47,
-      "burst_first_frame": 711.31,
+      "burst_first_audio_sample_rendered": 708.92,
+      "burst_first_frame": 710.09,
       "events": [
         {
           "timeline": "trail",
@@ -805,110 +806,124 @@
           "t_ms": 1397.0
         }
       ],
-      "focus_checked": 1998.81
+      "focus_checked": 2023.28
     },
     "sync": {
-      "burst_picture_minus_burst_audio_ms": 5.84,
+      "burst_picture_minus_burst_audio_ms": 1.18,
       "note": "audio time is when the mixer rendered the onset's first sample into the device callback; picture time is when the overlay submitted the first frame that draws the burst. The PipeWire quantum and the display's scan-out come after these and are not in this capture."
     },
     "measured_in_the_pictures": {
       "rim_light_on_neighbour_border": [
         {
           "t_s": 0.74,
-          "border_warmth_gain_8bit": 10.89,
+          "border_warmth_gain_8bit": 12.26,
           "backdrop_beside_it_gain_8bit": 0.0
         },
         {
           "t_s": 0.78,
-          "border_warmth_gain_8bit": 41.11,
+          "border_warmth_gain_8bit": 41.05,
           "backdrop_beside_it_gain_8bit": 0.0
         },
         {
           "t_s": 0.82,
-          "border_warmth_gain_8bit": 39.95,
+          "border_warmth_gain_8bit": 41.05,
           "backdrop_beside_it_gain_8bit": 0.0
         },
         {
           "t_s": 0.9,
-          "border_warmth_gain_8bit": 39.8,
+          "border_warmth_gain_8bit": 40.15,
           "backdrop_beside_it_gain_8bit": 0.0
         }
       ],
       "window_interior_mean_abs_change_8bit": {
-        "t_1.4s": 0.242,
-        "t_1.7s": 0.183
+        "t_1.4s": 0.0,
+        "t_1.7s": 0.0
+      },
+      "window_interior_left_40px_strip_signed_luma_change_8bit": {
+        "t_0.75s": 0.0,
+        "t_0.90s": 0.0,
+        "t_1.00s": 0.0,
+        "t_1.10s": 0.0,
+        "t_1.20s": 0.0,
+        "t_1.30s": 0.0,
+        "t_1.40s": 0.0,
+        "t_1.50s": 0.0,
+        "t_1.60s": 0.0,
+        "t_1.70s": 0.0,
+        "t_1.80s": 0.0,
+        "t_1.90s": 0.0
       },
       "darkest_luma_on_light_backdrop_8bit": {
-        "t_0.2s": 72.0,
-        "t_0.3s": 67.0,
+        "t_0.2s": 83.8,
+        "t_0.3s": 55.6,
         "backdrop": 216
       },
-      "mean_abs_difference_t2.0s_vs_before_8bit": 0.0
+      "mean_abs_difference_t2.0s_vs_before_8bit": 0.0322
     },
     "not_measured": "heat haze and the absence of matte halos are for the eye: see keyframes comp_t_0.2s / comp_t_0.5s (trail over the light half) and comp_t_0.8s / comp_t_1.0s (burst beside the window)",
     "click_through": {
       "method": "org_kde_kwin_fake_input pointer click while the overlay's layer surface is mapped and the trail is burning; the neighbouring window logs the presses it receives",
       "global_xy": [
-        1536,
-        594
+        1516,
+        491
       ],
       "presses_received_by_neighbour": [
         {
-          "monotonic_ns": 88394546925357,
+          "monotonic_ns": 101731317021940,
           "n_press": 1,
           "surface_xy": [
-            308.0,
-            372.0
+            288.0,
+            269.0
           ]
         }
       ],
       "overlay_input_region": "empty (set in engine/spell-overlay/src/wl.rs)"
     },
     "focus": {
-      "at_ms": 1998.81,
+      "at_ms": 2023.28,
       "active_class": "org.elementalspells.QaNeighbor",
       "active_class_before": "org.elementalspells.QaNeighbor"
     },
     "picture": {
       "file": "capture_composite.mp4",
       "fps": 60,
-      "frames": 145,
-      "source_photographs": 149,
+      "frames": 147,
+      "source_photographs": 154,
       "photograph_interval_ms": {
-        "median": 14.79,
-        "p95": 18.96,
-        "max": 100.64
+        "median": 14.43,
+        "p95": 26.14,
+        "max": 98.43
       },
       "note": "real time, not resampled by progress: each output frame is the newest ScreenShot2 photograph taken at or before its instant. The nested output is SDR; the photograph rate, not the compositor, limits temporal resolution.",
       "stills": [
         {
           "t_requested_s": 0.0,
-          "t_captured_s": -0.0048,
+          "t_captured_s": -0.0051,
           "file": "keyframes/comp_t_0.0s.png"
         },
         {
           "t_requested_s": 0.2,
-          "t_captured_s": 0.1982,
+          "t_captured_s": 0.1939,
           "file": "keyframes/comp_t_0.2s.png"
         },
         {
           "t_requested_s": 0.5,
-          "t_captured_s": 0.4974,
+          "t_captured_s": 0.5028,
           "file": "keyframes/comp_t_0.5s.png"
         },
         {
           "t_requested_s": 0.8,
-          "t_captured_s": 0.7953,
+          "t_captured_s": 0.8174,
           "file": "keyframes/comp_t_0.8s.png"
         },
         {
           "t_requested_s": 1.0,
-          "t_captured_s": 0.9932,
+          "t_captured_s": 1.003,
           "file": "keyframes/comp_t_1.0s.png"
         },
         {
           "t_requested_s": 2.0,
-          "t_captured_s": 2.0016,
+          "t_captured_s": 1.9873,
           "file": "keyframes/comp_t_2.0s.png"
         }
       ]
@@ -916,24 +931,24 @@
     "audio": {
       "recorded": true,
       "source": "spell-daemon's own PipeWire stream, tapped at its output ports",
-      "onset_hit_at_recording_sample": 60972,
-      "recording_peak_dbfs": -2.1,
+      "onset_hit_at_recording_sample": 62021,
+      "recording_peak_dbfs": -2.2,
       "clock_anchor": "the onset hit in the recording is placed at the monotonic time the mixer rendered its first sample (CastOnset + last_onset_latency_ms)"
     },
     "overlay": {
       "gpu_frame_ms": {
-        "frames": 186,
-        "max": 0.6097599864006042,
-        "p50": 0.4572399854660034,
-        "p95": 0.578719973564148,
-        "p99": 0.6003999710083008
+        "frames": 182,
+        "max": 0.6168799996376038,
+        "p50": 0.4679200053215027,
+        "p95": 0.5920400023460388,
+        "p99": 0.6139600276947021
       },
       "frame_interval_ms": {
-        "frames": 185,
-        "max": 71.87796020507812,
-        "p50": 16.42423439025879,
-        "p95": 21.833831787109375,
-        "p99": 65.0153579711914
+        "frames": 181,
+        "max": 71.59889221191406,
+        "p50": 16.405574798583984,
+        "p95": 21.9693660736084,
+        "p99": 67.01835632324219
       },
       "last_swapchain": {
         "extent_px": [
@@ -943,7 +958,7 @@
         "format": "R16G16B16A16_SFLOAT",
         "hdr": true
       },
-      "last_wake_ms": 0.9330949783325195
+      "last_wake_ms": 0.8733940124511719
     }
   }
 }

@@ -3,7 +3,7 @@
 use serde_json::Value;
 use spell_audio::mixer::Profile;
 use spell_audio::Engine;
-use spell_ipc::{SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WIND};
+use spell_ipc::{SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WATER, SPELL_WIND};
 
 pub struct Sfx {
     engine: Engine,
@@ -12,7 +12,7 @@ pub struct Sfx {
 impl Sfx {
     /// Loads the stems of every spell; the engine's spell index is the `spell_id`.
     pub fn new(assets_dir: &std::path::Path, enabled: bool) -> Sfx {
-        let spells = [(SPELL_DIRS[SPELL_KONSOLE_SUMMON as usize], Profile::RIFT), (SPELL_DIRS[SPELL_FIRE as usize], Profile::FIRE), (SPELL_DIRS[SPELL_WIND as usize], Profile::WIND)];
+        let spells = [(SPELL_DIRS[SPELL_KONSOLE_SUMMON as usize], Profile::RIFT), (SPELL_DIRS[SPELL_FIRE as usize], Profile::FIRE), (SPELL_DIRS[SPELL_WIND as usize], Profile::WIND), (SPELL_DIRS[SPELL_WATER as usize], Profile::WATER)];
         Sfx {
             engine: Engine::new(assets_dir, &spells, enabled),
         }

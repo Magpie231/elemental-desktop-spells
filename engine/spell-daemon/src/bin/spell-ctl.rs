@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 use spell_daemon::synth::{Figure8, Variant};
 use spell_ipc::sock::{socket_path, Conn};
 use spell_ipc::firepath::{self, FirePath};
+use spell_ipc::waterpath::{self, WaterPath};
 use spell_ipc::windpath::{self, WindPath};
-use spell_ipc::{buttons, ctx, inhibit, now_ns, phase, Msg, PointerSamplePayload, SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WIND};
+use spell_ipc::{buttons, ctx, inhibit, now_ns, phase, Msg, PointerSamplePayload, SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WATER, SPELL_WIND};
 
 fn usage() -> ! {
     eprintln!(
@@ -21,7 +22,9 @@ fn usage() -> ! {
          \x20                            draw a deterministic 1000 Hz vertical 8 into the daemon\n\
          \x20 replay --spell 02_wind_smoke [--seed N] [--json]\n\
          \x20                            the 02_wind_smoke sequence: curved smoke sweep, Wind Slash at 0.60 s\n\
-         \x20 element fire|wind          what a channelled stroke conjures from now on\n\
+         \x20 replay --spell 03_water_refraction [--seed N] [--json]\n\
+         \x20                            the 03_water_refraction sequence: flowing arc, plunge, Crown Splash at 0.60 s\n\
+         \x20 element fire|wind|water    what a channelled stroke conjures from now on\n\
          \x20 replay --spell 01_fire [--seed N] [--json]\n\
          \x20                            the 01_fire sequence: S-curve flame trail, whip, Ignition Burst at 0.70 s\n\
          \x20 sweep [--spell S] [--from X --to X] [--duration S]\n\
@@ -214,7 +217,7 @@ fn sweep(args: &[String], spell: u16) {
     let st = request(&c, json!({"cmd": "status", "spell": name}), |v| v["status"] == "ok");
     let (w, h) = (st["kwin"]["hero"]["w"].as_f64().unwrap_or(3840.0) as f32, st["kwin"]["hero"]["h"].as_f64().unwrap_or(2160.0) as f32);
     let wraps_before = st["audio"]["bed_wraps"].as_u64().unwrap_or(0);
-    let casts = |st: &Value| st["casts"].as_u64().unwrap_or(0) + st["fire"]["bursts"].as_u64().unwrap_or(0) + st["wind"]["slashes"].as_u64().unwrap_or(0);
+    let casts = |st: &Value| st["casts"].as_u64().unwrap_or(0) + st["fire"]["bursts"].as_u64().unwrap_or(0) + st["wind"]["slashes"].as_u64().unwrap_or(0) + st["water"]["splashes"].as_u64().unwrap_or(0);
     let casts_before = casts(&st);
     let r = request(&c, json!({"cmd": "inject_replay_start", "seed": 0, "force_bare": true, "spell": name}), |v| v["reply"] == "inject_replay_start");
     if r["ok"] != true {
@@ -269,12 +272,13 @@ fn sweep(args: &[String], spell: u16) {
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }
 
-/// The 01_fire and 02_wind_smoke replay sequences (their SPEC section 3).
-/// Time zero of the timeline is the moment the trail lights; the Ignition
-/// Burst follows at 0.70 s, the Wind Slash at 0.60 s.
+/// The 01_fire, 02_wind_smoke and 03_water_refraction replay sequences
+/// (their SPEC section 3). Time zero of the timeline is the moment the
+/// trail lights; the Ignition Burst follows at 0.70 s, the Wind Slash and
+/// the Crown Splash at 0.60 s.
 fn replay_element(args: &[String], spell: u16) {
-    let wind = spell == SPELL_WIND;
-    let (mut seed, mut json_out) = (if wind { 4401u32 } else { 4301 }, false);
+    let (wind, water) = (spell == SPELL_WIND, spell == SPELL_WATER);
+    let (mut seed, mut json_out) = (if water { 4501u32 } else if wind { 4401 } else { 4301 }, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -293,9 +297,28 @@ fn replay_element(args: &[String], spell: u16) {
         eprintln!("spell-ctl: daemon refused replay (inhibited: {})", st["reasons"]);
         std::process::exit(1);
     }
-    let (fire_path, wind_path) = (FirePath::new(w, h, seed), WindPath::new(w, h, seed));
-    let samples = if wind { wind_path.samples() } else { fire_path.samples() };
-    let (rate_hz, path_end) = if wind { (wind_path.rate_hz, windpath::T_PATH_END) } else { (fire_path.rate_hz, firepath::T_PATH_END) };
+    let (fire_path, wind_path, water_path) = (FirePath::new(w, h, seed), WindPath::new(w, h, seed), WaterPath::new(w, h, seed));
+    let samples = if water {
+        water_path.samples()
+    } else if wind {
+        wind_path.samples()
+    } else {
+        fire_path.samples()
+    };
+    let (rate_hz, path_end) = if water {
+        (water_path.rate_hz, waterpath::T_PATH_END)
+    } else if wind {
+        (wind_path.rate_hz, windpath::T_PATH_END)
+    } else {
+        (fire_path.rate_hz, firepath::T_PATH_END)
+    };
+    let cast_timeline = if water {
+        "splash"
+    } else if wind {
+        "slash"
+    } else {
+        "burst"
+    };
     let start = now_ns() + 20_000_000;
     let mut events = Vec::new();
     let (mut trail_t0, mut burst_t0, mut burst_at, mut burst_angle) = (None, None, [0.0f32; 2], 0.0f32);
@@ -311,7 +334,7 @@ fn replay_element(args: &[String], spell: u16) {
                     burst_at = [e.origin_x_px, e.origin_y_px];
                     burst_angle = e.param0;
                 }
-                events.push(json!({"phase": phase::name(e.phase), "timeline": if !burst { "trail" } else if wind { "slash" } else { "burst" }, "timestamp_ns": e.timestamp_ns,
+                events.push(json!({"phase": phase::name(e.phase), "timeline": if burst { cast_timeline } else { "trail" }, "timestamp_ns": e.timestamp_ns,
                     "origin_px": [e.origin_x_px, e.origin_y_px], "intensity": e.intensity, "seed": e.seed}));
                 true
             }
@@ -352,7 +375,13 @@ fn replay_element(args: &[String], spell: u16) {
     }
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
     let unix = |ns: u64| wall - (now_ns() as i64 - ns as i64) as f64 * 1e-9;
-    let apex = if wind { wind_path.slash_end() } else { fire_path.apex() };
+    let apex = if water {
+        water_path.strike()
+    } else if wind {
+        wind_path.slash_end()
+    } else {
+        fire_path.apex()
+    };
     let mut out = json!({
         "spell": name, "seed": seed, "samples": samples.len(), "rate_hz": rate_hz, "hero_px": [w, h],
         "stroke_start_ns": start, "stroke_end_ns": start + (path_end * 1e9) as u64,
@@ -371,7 +400,22 @@ fn replay_element(args: &[String], spell: u16) {
         out["path_slash_direction"] = json!([d.0, d.1]);
         out["neighbour_window_px"] = json!(wind_path.neighbour_px());
     }
-    let cast_name = if wind { "Wind Slash" } else { "Ignition Burst" };
+    if water {
+        // `burst_*` above are the Crown Splash; these spell it out.
+        let want = water_path.splash_origin();
+        out["splash_at_s"] = out["burst_at_s"].clone();
+        out["splash_origin_px"] = json!(burst_at);
+        out["path_splash_origin_px"] = json!([want.0, want.1]);
+        out["stroke_end_px"] = json!([apex.0, apex.1]);
+        out["neighbour_window_px"] = json!(water_path.neighbour_px());
+    }
+    let cast_name = if water {
+        "Crown Splash"
+    } else if wind {
+        "Wind Slash"
+    } else {
+        "Ignition Burst"
+    };
     if json_out {
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else if let Some(b) = out["burst_at_s"].as_f64() {
@@ -538,7 +582,7 @@ fn main() {
             println!("{}", if v["ok"] == true { "ok" } else { "failed" });
         }
         "watch" => watch(flag("--pointer")),
-        "replay" if spell == SPELL_FIRE || spell == SPELL_WIND => replay_element(&args[1..], spell),
+        "replay" if spell == SPELL_FIRE || spell == SPELL_WIND || spell == SPELL_WATER => replay_element(&args[1..], spell),
         "element" => {
             let v = request(&connect(), json!({"cmd": "set_element", "element": args.get(1).cloned().unwrap_or_default()}), |v| v["reply"] == "set_element");
             if v["ok"] != true {

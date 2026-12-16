@@ -27,13 +27,17 @@ FIRE_KEYS = (0.0, 0.2, 0.5, 0.8, 1.0, 2.0)
 WIND = "02_wind_smoke"
 WIND_KEYS = (0.0, 0.3, 0.6, 0.8, 1.2, 2.0)
 # The channelled spells: a trail from time zero and a cast inside the timeline.
-ELEMENTS = (FIRE, WIND)
+WATER = "03_water_refraction"
+WATER_KEYS = (0.0, 0.3, 0.6, 0.8, 1.0, 1.5, 2.0)
+ELEMENTS = (FIRE, WIND, WATER)
 
 
 def neighbour_rect(spell, width, height):
     """Where capture_composite.sh puts the neighbouring window: x, y, w, h."""
     if spell == WIND:  # spell-ipc windpath::NEIGHBOUR
         return width * 56 // 100, height * 48 // 100, width * 30 // 100, height * 42 // 100
+    if spell == WATER:  # spell-ipc waterpath::NEIGHBOUR
+        return width * 50 // 100, height * 56 // 100, width * 32 // 100, height * 36 // 100
     return width * 64 // 100, height * 18 // 100, width * 30 // 100, height * 55 // 100
 
 STROKE_TO_ONSET_S = 0.79  # where the seeded gesture is recognised; only used to schedule the self-tests
@@ -98,7 +102,7 @@ def drive(work, repo, seed, width, height, spell):
     click_log = os.path.join(work, "neighbor_clicks.jsonl")
     open(click_log, "w").close()
     qa_window = os.path.join(repo, "tools", "qa_window.py")
-    spawn([sys.executable, qa_window, "backdrop"], "backdrop.log")
+    spawn([sys.executable, qa_window, "backdrop"] + (["grid"] if spell == WATER else []), "backdrop.log")
     time.sleep(1.5)
     spawn([sys.executable, qa_window, "neighbor", click_log], "neighbor.log")
     time.sleep(1.5)
@@ -184,6 +188,19 @@ def drive(work, repo, seed, width, height, spell):
         else:
             fail("unexpected screenshot pixel format %d" % fmt)
         return t0, t1, np.ascontiguousarray(img)
+
+    # The water bends the desktop behind it. The overlay is an ordinary
+    # layer-shell client and cannot see that desktop, so it is handed a
+    # photograph of it (binary PPM, the output's size) which it reads when
+    # the stream starts.
+    if spell == WATER:
+        _, _, shot = capture()
+        if shot.shape[:2] != (height, width):
+            fail("the desktop photograph is %dx%d, not the output's size" % (shot.shape[1], shot.shape[0]))
+        grab = os.path.join(os.environ["XDG_RUNTIME_DIR"], "elemental-spells", "backdrop.ppm")
+        with open(grab + ".tmp", "wb") as f:
+            f.write(b"P6\n%d %d\n255\n" % (width, height) + shot.tobytes())
+        os.replace(grab + ".tmp", grab)
 
     # --- the take -------------------------------------------------------------
     frames = []
@@ -370,7 +387,7 @@ def assemble(work, out_dir, fps, spell="00_konsole_summon"):
     key_dir = os.path.join(out_dir, "keyframes")
     os.makedirs(key_dir, exist_ok=True)
     stills = []
-    for k in (WIND_KEYS if spell == WIND else FIRE_KEYS if fire else KEYS):
+    for k in (WATER_KEYS if spell == WATER else WIND_KEYS if spell == WIND else FIRE_KEYS if fire else KEYS):
         i = int(np.argmin(np.abs(stamps - (onset + k * 1e9))))
         path = os.path.join(key_dir, "comp_t_%.1fs.png" % k)
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (width, height), "-i", "-", "-frames:v", "1", path],
@@ -585,13 +602,187 @@ def assemble_wind(v):
     return report
 
 
+def assemble_water(v):
+    """The 03_water_refraction half of assemble_fire: `v` is its local scope."""
+    frame, at, base, replay, d, ov, of = v["frame"], v["at"], v["base"], v["replay"], v["d"], v["ov"], v["of"]
+    nx, ny, nw, nh, width, height = v["nx"], v["ny"], v["nw"], v["nh"], v["width"], v["height"]
+    rel, burst, burst_frame_ms, audio_ms, click, focus, hits = v["rel"], v["burst"], v["burst_frame_ms"], v["audio_ms"], v["click"], v["focus"], v["hits"]
+    audio, audio_info, gaps = v["audio"], v["audio_info"], v["gaps"]
+    k = height / 2160.0
+    g = lambda px: max(int(round(px * k)), 1)  # noqa: E731
+    luma = lambda img: img[..., 0] * 0.2126 + img[..., 1] * 0.7152 + img[..., 2] * 0.0722  # noqa: E731
+    base_l = luma(base)
+    bx, by = (int(round(c)) for c in replay["splash_origin_px"])
+    step = max(width // 48, 8)  # tools/qa_window.py: the backdrop's grid
+
+    # Refraction, measured on the backdrop's vertical grid lines: on every
+    # row, each line is looked for again within a third of the grid's step
+    # of where it is on the bare desktop. Where the water is in front of it
+    # the line is found somewhere else: that distance is how far the liquid
+    # bent the desktop there. Light half: a line is the darkest column of
+    # its neighbourhood; dark half: the lightest.
+    def bending(t_s, x_lo, x_hi, y_lo, y_hi):
+        img = luma(frame(at(t_s)).astype(np.float32))
+        reach = step // 3
+        moved = []
+        for x in range((x_lo // step + 1) * step, x_hi, step):
+            if x - reach < 0 or x + reach >= width or abs(x - width // 2) <= reach or nx - reach <= x <= nx + nw + reach and y_hi > ny:
+                continue
+            sign = 1.0 if x < width // 2 else -1.0
+            for y in range(y_lo, y_hi):
+                if y % step in (0, 1, step - 1):  # a horizontal line crosses here
+                    continue
+                row, was = img[y, x - reach:x + reach + 1] * sign, base_l[y, x - reach:x + reach + 1] * sign
+                if np.abs(row - was).max() < 6.0:  # nothing in front of this piece of the line
+                    continue
+                found = int(np.argmin(row)) - reach
+                if np.median(row) - row.min() >= 12.0 and found != 0:
+                    moved.append(abs(found))
+        moved = np.array(moved) if moved else np.zeros(1)
+        return {"t_s": t_s, "line_pieces_displaced_2px_or_more": int((moved >= 2).sum()), "median_displacement_px": round(float(np.median(moved[moved >= 2])) if (moved >= 2).any() else 0.0, 1),
+                "largest_displacement_px": int(moved.max())}
+
+    arc_box = (width // 2 - g(900), width // 2 + g(900), by - g(700), by - g(120))
+    refraction = {
+        "stream_over_the_grid": [bending(t, *arc_box) for t in (0.3, 0.45, 0.55)],
+        "crown_over_the_grid": [bending(t, nx - g(200), nx + nw, ny - g(560), ny - g(8)) for t in (0.7, 0.8, 1.0, 1.2)],
+        "grid_step_px": step,
+        "search_reach_px": step // 3,
+    }
+    bent = max(r["line_pieces_displaced_2px_or_more"] for part in ("stream_over_the_grid", "crown_over_the_grid") for r in refraction[part])
+
+    # Droplets and the window: away from the crown's own sprite, along the
+    # rest of the window's top border, how much of the strip just above the
+    # border changed (droplets flying, landing, bouncing) and how much of the
+    # window below its title bar did (they must not fall through it).
+    clear = g(620)  # past the crown sprite
+    spans = [(x0, x1) for x0, x1 in ((nx + g(12), bx - clear), (bx + clear, nx + nw - g(12))) if x1 - x0 >= g(120)]
+
+    def droplets(t_s):
+        change = np.abs(frame(at(t_s)).astype(np.float32) - base).max(axis=2)
+        above = np.concatenate([change[ny - g(220):ny - g(28), x0:x1] for x0, x1 in spans], axis=1)
+        low = np.concatenate([change[ny - g(90):ny - g(28), x0:x1] for x0, x1 in spans], axis=1)
+        inside = np.concatenate([change[ny + g(90):ny + nh - g(20), x0:x1] for x0, x1 in spans], axis=1)
+        return {"t_s": t_s, "changed_px_above_the_border": int((above >= 20).sum()), "of_those_within_90px_of_it": int((low >= 20).sum()), "changed_px_inside_the_window": int((inside >= 20).sum())}
+
+    drops = [droplets(t) for t in (0.9, 1.1, 1.3, 1.5, 1.7, 1.85)]
+
+    # The ripple reflection: light gained in the strip right above the top
+    # border (the same spans, clear of the crown), against the same strip a
+    # little higher up.
+    def rim(t_s):
+        gain = luma(frame(at(t_s)).astype(np.float32)) - base_l
+        on = np.concatenate([gain[ny - g(14):ny, x0:x1] for x0, x1 in spans], axis=1)
+        over = np.concatenate([gain[ny - g(400):ny - g(300), x0:x1] for x0, x1 in spans], axis=1)
+        return {"t_s": t_s, "luma_gain_on_the_border_8bit": round(float(on.mean()), 2), "brightest_tenth_8bit": round(float(np.percentile(on, 90)), 2), "luma_gain_300px_above_8bit": round(float(over.mean()), 2)}
+
+    rims = [rim(t) for t in (0.5, 0.8, 1.0, 1.2, 1.5, 2.0)]
+
+    # Halos: over the light half, nothing may be darker than the desktop's
+    # own grid lines. Measured clear of the seam (next to it the liquid
+    # rightly shows bent pieces of the dark half) and above the neighbouring
+    # window's drop shadow.
+    darkest = lambda img: round(float(luma(img)[: ny - g(120), : width // 2 - g(160)].min()), 1)  # noqa: E731
+    light = [{"t_s": t, "darkest_luma_on_light_half": darkest(frame(at(t)).astype(np.float32))} for t in (0.2, 0.3, 0.45, 0.55)]
+    light_floor = darkest(base)
+
+    measured = {
+        "refraction_of_the_backdrop_grid": refraction,
+        "droplets_along_the_window_top_border": {"spans_px": spans, "samples": drops},
+        "ripple_reflection_on_the_window_top_border": rims,
+        "light_backdrop": light + [{"bare_desktop_darkest_luma": light_floor, "region": "left of the seam by 160 px (at 2160p) or more, above the window"}],
+        "mean_abs_difference_t2.0s_vs_before_8bit": v["residue"],
+    }
+    timeline = {
+        "clock": "CLOCK_MONOTONIC, milliseconds after the stream starts (the timeline's zero)",
+        "stroke_start": rel(replay["stroke_start_ns"]),
+        "trail_lit": 0.0,
+        "overlay_surface_mapped": rel(ov["last_wake_ns"]) if ov.get("last_wake_ns") else None,
+        "trail_first_frame": of.get("last_trail_onset_to_first_frame_ms"),
+        "click_sent": rel(click["sent_ns"]) if click else None,
+        "click_received_by_neighbour": rel(hits[0]["monotonic_ns"]) if hits else None,
+        "crown_splash": rel(burst),
+        "splash_first_audio_sample_rendered": round(rel(burst) + audio_ms, 2),
+        "splash_first_frame": round(rel(burst) + burst_frame_ms, 2) if burst_frame_ms is not None else None,
+        "events": [{"timeline": e["timeline"], "phase": e["phase"], "t_ms": round(e["t_rel_sec"] * 1e3, 2)} for e in replay["events"]],
+        "focus_checked": rel(focus["monotonic_ns"]) if focus else None,
+    }
+    sync = {
+        "splash_picture_minus_splash_audio_ms": round(burst_frame_ms - audio_ms, 2) if burst_frame_ms is not None else None,
+        "note": "audio time is when the mixer rendered the onset's first sample into the device callback; picture time is when the overlay submitted the first frame "
+                "that draws the crown. The PipeWire quantum and the display's scan-out come after these and are not in this capture.",
+    }
+    before = d["setup"]["active_class_before"]
+    late = [s for s in drops if s["t_s"] >= 1.5]
+    checks = {
+        "trail_lit": replay.get("timeline_start_ns") is not None,
+        "splash_at_0.60s": abs(replay["burst_at_s"] - 0.60) <= 0.03,
+        "splash_on_the_window_top_border": abs(replay["splash_origin_px"][1] - ny) <= 2.0 and nx <= replay["splash_origin_px"][0] <= nx + nw,
+        "desktop_photograph_handed_to_the_overlay": bool(of.get("backdrop_grab")),
+        "overlay_mapped_before_click": bool(click and ov.get("last_wake_ns") and ov["last_wake_ns"] < click["sent_ns"]),
+        "click_reached_window_under_overlay": len(hits) == 1,
+        "overlay_never_takes_focus": bool(focus and focus["active_class"] in (before, "org.elementalspells.QaNeighbor")),
+        "splash_picture_within_25ms_of_splash_audio": sync["splash_picture_minus_splash_audio_ms"] is not None and abs(sync["splash_picture_minus_splash_audio_ms"]) <= 25.0,
+        "grid_lines_bent_behind_the_water": bent >= 200,
+        "droplets_above_the_window_top_border": max(s["changed_px_above_the_border"] for s in drops) >= 40,
+        "droplets_still_on_the_border_after_landing": max(s["of_those_within_90px_of_it"] for s in late) >= 10,
+        "no_droplets_inside_the_window": max(s["changed_px_inside_the_window"] for s in drops) == 0,
+        "ripple_reflection_on_the_border": max(r["brightest_tenth_8bit"] - max(r["luma_gain_300px_above_8bit"], 0.0) for r in rims if 0.7 <= r["t_s"] <= 1.3) >= 6.0,
+        "reflection_gone_by_2.00s": abs(rims[-1]["luma_gain_on_the_border_8bit"]) <= 0.5,
+        "no_darkening_on_the_light_backdrop": min(s["darkest_luma_on_light_half"] for s in light) >= light_floor - 6.0,
+        "clean_at_2.00s": v["residue"] <= 0.25 and ov.get("state") == "asleep",
+        "audio_recorded": audio_info["recorded"],
+    }
+    out_dir, clip, fps, total, stills = v["out_dir"], v["clip"], v["fps"], v["total"], v["stills"]
+    return {
+        "what": "one take in a nested kwin_wayland --virtual: spell-daemon, spell-overlay on a real layer-shell surface, a split light/dark backdrop with grid and ruler lines, "
+                "a neighbouring window whose top border the plunge strikes, and the seeded 03_water_refraction replay (stream arc, plunge, Crown Splash)",
+        "spell": WATER,
+        "seed": d["seed"],
+        "size_px": [width, height],
+        "asset_tier": {"visual": of.get("asset_tier"), "audio": audio["tier"]},
+        "setup": d["setup"],
+        "neighbour_window_px": [nx, ny, nw, nh],
+        "refraction_source": "a photograph of the desktop (org.kde.KWin.ScreenShot2, taken by this harness just before the replay) handed to the overlay as a file; "
+                             "the overlay draws it, bent by the liquid's normals, under its own layers wherever the water is. It is a still: what moves on the desktop "
+                             "during the spell is not followed.",
+        "checks": checks,
+        "pass": all(checks.values()),
+        "timeline_ms": timeline,
+        "sync": sync,
+        "measured_in_the_pictures": measured,
+        "not_measured": "that single droplets rebound (their restitution and sideways scatter are in shaders/particles.comp) and how clear the liquid looks are for the eye: "
+                        "see keyframes comp_t_0.3s (stream over the light half and the seam), comp_t_0.8s / comp_t_1.0s (crown on the border, grid bent behind it, "
+                        "reflection along the border) and comp_t_1.5s (droplets on the border)",
+        "click_through": {
+            "method": "org_kde_kwin_fake_input pointer click while the overlay's layer surface is mapped and the stream is flowing; the neighbouring window logs the presses it receives",
+            "global_xy": d["click_xy"],
+            "presses_received_by_neighbour": hits,
+            "overlay_input_region": "empty (set in engine/spell-overlay/src/wl.rs)",
+        },
+        "focus": {"at_ms": timeline["focus_checked"], "active_class": focus["active_class"] if focus else None, "active_class_before": before},
+        "picture": {
+            "file": os.path.relpath(clip, out_dir),
+            "fps": fps,
+            "frames": total,
+            "source_photographs": len(d["frames"]),
+            "photograph_interval_ms": {"median": round(float(np.median(gaps)), 2), "p95": round(float(np.percentile(gaps, 95)), 2), "max": round(float(gaps.max()), 2)},
+            "note": "real time, not resampled by progress: each output frame is the newest ScreenShot2 photograph taken at or before its instant. "
+                    "The nested output is SDR; the photograph rate, not the compositor, limits temporal resolution.",
+            "stills": stills,
+        },
+        "audio": audio_info,
+        "overlay": {k: ov.get(k) for k in ("gpu_frame_ms", "frame_interval_ms", "last_swapchain", "last_wake_ms")},
+    }
+
+
 def assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, total, audio, audio_info, spell=FIRE):
     """Report for the 01_fire or 02_wind_smoke take. Times are milliseconds after the trail lights."""
-    wind = spell == WIND
+    wind, water = spell == WIND, spell == WATER
     zero, burst = replay["timeline_start_ns"], replay["cast_onset_ns"]
-    ov, of = d["overlay"], d["overlay"].get("wind" if wind else "fire") or {}
+    ov, of = d["overlay"], d["overlay"].get("water" if water else "wind" if wind else "fire") or {}
     rel = lambda ns: round((ns - zero) * 1e-6, 2)  # noqa: E731
-    cast_key = "slash" if wind else "burst"
+    cast_key = "splash" if water else "slash" if wind else "burst"
     same_burst = of.get("last_%s_onset_ns" % cast_key) == burst
     burst_frame_ms = of.get("last_%s_onset_to_first_frame_ms" % cast_key) if same_burst else None
     audio_ms = audio["last_onset_latency_ms"]
@@ -630,6 +821,17 @@ def assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, to
         inner = np.abs(img - base)[ny + 40:ny + nh - 12, nx + 12:nx + nw - 12]
         return round(float(inner.mean()), 3)
 
+    # The same, where it would show first: the 40 columns just inside the
+    # window's left edge (the side the burst is on), as the signed change in
+    # luma through the whole decay. Light from the fireball raises it; soot
+    # drawn over the window would lower it.
+    def strip_change(t_s):
+        img = frame(at(t_s)).astype(np.float32)
+        diff = (img - base)[ny + 40:ny + nh - 12, nx + 12:nx + 52]
+        return round(float((diff[..., 0] * 0.2126 + diff[..., 1] * 0.7152 + diff[..., 2] * 0.0722).mean()), 3)
+
+    strip = {"t_%.2fs" % t: strip_change(t) for t in (0.75, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9)}
+
     # Halos: on the light half of the backdrop, the trail's surroundings must
     # not go darker than soot can explain. Reported as the darkest the light
     # half gets near the path while the trail burns (luma, 8 bit; backdrop is 216).
@@ -640,8 +842,8 @@ def assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, to
 
     end = frame(at(2.0)).astype(np.float32)
     residue = round(float(np.abs(end - base).mean()), 4)
-    if wind:
-        report = assemble_wind(locals())
+    if wind or water:
+        report = (assemble_water if water else assemble_wind)(locals())
         json.dump(report, open(os.path.join(work, "composite_report.json"), "w"), indent=2)
         print(json.dumps({"pass": report["pass"], "checks": report["checks"], "timeline_ms": report["timeline_ms"], "sync": report["sync"], "measured": report["measured_in_the_pictures"],
                           "picture": {k: report["picture"][k] for k in ("frames", "source_photographs", "photograph_interval_ms")}, "stills": [s["t_captured_s"] for s in stills]}, indent=2))
@@ -649,6 +851,7 @@ def assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, to
     measured = {
         "rim_light_on_neighbour_border": rim,
         "window_interior_mean_abs_change_8bit": {"t_1.4s": inside_change(1.4), "t_1.7s": inside_change(1.7)},
+        "window_interior_left_40px_strip_signed_luma_change_8bit": strip,
         "darkest_luma_on_light_backdrop_8bit": {"t_0.2s": darkest_on_light(0.2), "t_0.3s": darkest_on_light(0.3), "backdrop": 216},
         "mean_abs_difference_t2.0s_vs_before_8bit": residue,
     }
@@ -682,6 +885,7 @@ def assemble_fire(work, out_dir, fps, d, replay, frame, stamps, stills, clip, to
         "burst_picture_within_25ms_of_burst_audio": sync["burst_picture_minus_burst_audio_ms"] is not None and abs(sync["burst_picture_minus_burst_audio_ms"]) <= 25.0,
         "rim_light_on_neighbour_border": bool(rim_best and rim_best["border_warmth_gain_8bit"] - rim_best["backdrop_beside_it_gain_8bit"] >= 4.0),
         "window_interior_untouched_after_fireball": measured["window_interior_mean_abs_change_8bit"]["t_1.7s"] <= 1.0,
+        "no_soot_on_the_window_interior_strip": min(strip.values()) >= -1.0,
         "clean_at_2.00s": residue <= 0.25 and ov.get("state") == "asleep",
         "audio_recorded": audio_info["recorded"],
     }
