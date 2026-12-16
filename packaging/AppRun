@@ -1,0 +1,41 @@
+#!/bin/bash
+set -eu
+root=${APPDIR:-$(cd "$(dirname "$0")" && pwd)}
+bin="$root/usr/bin"
+export SPELL_ASSETS="$root/usr/share/elemental-spells/assets"
+libs="$root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+case "${1:-}" in
+  --help|-h)
+    echo "Elemental Desktop Spells   |   0.2.0"
+    echo "  No arguments opens the interactive player. Press 1–5 for a spell."
+    echo "  --desktop [--element fire|water|wind|confluence] starts the live KDE Wayland overlay."
+    echo "  --ctl element NAME | status | pause | resume | cancel controls a running desktop session."
+    echo "  --daemon and --overlay run the two services separately."
+    LD_LIBRARY_PATH="$libs" exec "$bin/elemental-player" --help ;;
+  --ctl) shift; exec "$bin/spell-ctl" "$@" ;;
+  --daemon) shift; exec "$bin/spell-daemon" "$@" ;;
+  --overlay) shift; LD_LIBRARY_PATH="$libs" exec "$bin/spell-overlay" "$@" ;;
+  --desktop)
+    shift
+    if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then echo "Desktop mode requires KDE Plasma Wayland." >&2; exit 1; fi
+    if [[ "${1:-}" == --help ]]; then exec "$bin/spell-daemon" --help; fi
+    hero=DP-1
+    for ((i=1;i<=$#;i++)); do
+      if [[ "${!i}" == --hero ]]; then j=$((i+1)); hero=${!j}; fi
+    done
+    "$bin/spell-daemon" "$@" &
+    daemon=$!
+    overlay=
+    cleanup() {
+        trap - EXIT TERM INT HUP
+        if [[ -n "$overlay" ]]; then kill "$overlay" 2>/dev/null || true; fi
+        kill "$daemon" 2>/dev/null || true
+        wait || true
+    }
+    trap cleanup EXIT
+    trap 'exit 0' TERM INT HUP
+    LD_LIBRARY_PATH="$libs" "$bin/spell-overlay" --hero "$hero" --hdr "${SPELL_HDR:-auto}" &
+    overlay=$!
+    wait -n "$daemon" "$overlay" ;;
+  *) LD_LIBRARY_PATH="$libs" exec "$bin/elemental-player" "$@" ;;
+esac

@@ -61,6 +61,7 @@ function snapshot() {
         if (w.fullScreen) e.f = true;
         if (w.dock) e.d = true;
         if (w.noBorder) e.b = true;
+        if (w.keepBelow) e.k = true;
         out.wins.push(e);
     }
     return out;

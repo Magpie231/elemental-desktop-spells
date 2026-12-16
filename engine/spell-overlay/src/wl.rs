@@ -2,7 +2,21 @@
 //! overlay layer, covering the output, with an empty input region so every
 //! click and key goes to whatever is underneath.
 
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
+use smithay_client_toolkit::shm::{
+    slot::{Buffer, SlotPool},
+    Shm, ShmHandler,
+};
 use std::ffi::c_void;
+use wayland_client::protocol::wl_shm::Format;
+wayland_client::delegate_noop!(State: ignore WpViewporter);
+wayland_client::delegate_noop!(State: ignore WpViewport);
+smithay_client_toolkit::delegate_shm!(State);
+impl ShmHandler for State {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
 use std::os::fd::{AsRawFd, RawFd};
 
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, Region};
@@ -22,6 +36,7 @@ struct State {
     outputs: OutputState,
     configured: Option<(u32, u32)>,
     closed: bool,
+    shm: Shm,
 }
 
 pub struct Wl {
@@ -32,6 +47,10 @@ pub struct Wl {
     compositor: CompositorState,
     layer_shell: LayerShell,
     hero: String,
+    viewporter: Option<WpViewporter>,
+    viewport: Option<WpViewport>,
+    buffers: Vec<Buffer>,
+    pool: Option<SlotPool>,
     layer: Option<LayerSurface>,
 }
 
@@ -50,12 +69,33 @@ impl Wl {
         let qh = queue.handle();
         let compositor = CompositorState::bind(&globals, &qh).map_err(|e| format!("wl_compositor: {e}"))?;
         let layer_shell = LayerShell::bind(&globals, &qh).map_err(|e| format!("zwlr_layer_shell_v1 is not offered by this compositor: {e}"))?;
-        let mut state = State { registry: RegistryState::new(&globals), outputs: OutputState::new(&globals, &qh), configured: None, closed: false };
+        let viewporter = globals.bind(&qh, 1..=1, ()).ok();
+        let shm = Shm::bind(&globals, &qh).map_err(|e| format!("wl_shm: {e}"))?;
+        let mut state = State {
+            shm,
+            registry: RegistryState::new(&globals),
+            outputs: OutputState::new(&globals, &qh),
+            configured: None,
+            closed: false,
+        };
         // Two round trips: globals, then the outputs' own properties.
         for _ in 0..2 {
             queue.roundtrip(&mut state).map_err(|e| format!("Wayland: {e}"))?;
         }
-        Ok(Wl { conn, queue, qh, state, compositor, layer_shell, hero: hero.to_string(), layer: None })
+        Ok(Wl {
+            conn,
+            queue,
+            qh,
+            state,
+            compositor,
+            layer_shell,
+            hero: hero.to_string(),
+            layer: None,
+            viewporter,
+            viewport: None,
+            buffers: Vec::new(),
+            pool: None,
+        })
     }
 
     fn hero_output(&self) -> Option<(wl_output::WlOutput, HeroInfo)> {
@@ -69,7 +109,11 @@ impl Wl {
                 wl_output::Transform::_90 | wl_output::Transform::_270 | wl_output::Transform::Flipped90 | wl_output::Transform::Flipped270
             );
             let (w, h) = if rotated { (mode.dimensions.1, mode.dimensions.0) } else { mode.dimensions };
-            let hi = HeroInfo { w: w as u32, h: h as u32, scale: info.scale_factor };
+            let hi = HeroInfo {
+                w: w as u32,
+                h: h as u32,
+                scale: info.scale_factor,
+            };
             let named = info.name.as_deref() == Some(self.hero.as_str());
             let better = match &best {
                 None => true,
@@ -91,7 +135,9 @@ impl Wl {
     pub fn show(&mut self) -> Result<(*mut c_void, *mut c_void, HeroInfo), String> {
         let (output, info) = self.hero_output().ok_or("no outputs")?;
         let surface = self.compositor.create_surface(&self.qh);
-        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some(NAMESPACE), Some(&output));
+        let layer = self
+            .layer_shell
+            .create_layer_surface(&self.qh, surface, Layer::Overlay, Some(NAMESPACE), Some(&output));
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -118,6 +164,9 @@ impl Wl {
     /// Destroy the layer surface: the overlay is unmapped and costs the
     /// compositor nothing.
     pub fn hide(&mut self) {
+        if let Some(view) = self.viewport.take() {
+            view.destroy();
+        }
         self.layer = None;
         let _ = self.conn.flush();
     }
@@ -135,7 +184,11 @@ impl Wl {
         let e = |e: &dyn std::fmt::Display| format!("Wayland: {e}");
         self.queue.flush().map_err(|x| e(&x))?;
         if let Some(guard) = self.queue.prepare_read() {
-            let mut pfd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let mut pfd = libc::pollfd {
+                fd: guard.connection_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
             if unsafe { libc::poll(&mut pfd, 1, 0) } > 0 {
                 // WouldBlock here only means another reader got there first.
                 let _ = guard.read();
@@ -183,3 +236,47 @@ delegate_compositor!(State);
 delegate_output!(State);
 delegate_layer!(State);
 delegate_registry!(State);
+
+impl Wl {
+    pub fn show_assembly(&mut self) -> Result<HeroInfo, String> {
+        let (_, _, info) = self.show()?;
+        let layer = self.layer.as_ref().unwrap();
+        let vp = self.viewporter.as_ref().ok_or("the compositor needs wp_viewporter")?;
+        let view = vp.get_viewport(layer.wl_surface(), &self.qh, ());
+        layer.wl_surface().set_buffer_scale(1);
+        self.viewport = Some(view);
+        if self.pool.is_none() {
+            let mut pool = SlotPool::new(3 * 1280 * 720 * 4, &self.state.shm).map_err(|e| e.to_string())?;
+            for _ in 0..3 {
+                let (buffer, _) = pool.create_buffer(1280, 720, 1280 * 4, Format::Argb8888).map_err(|e| e.to_string())?;
+                self.buffers.push(buffer);
+            }
+            self.pool = Some(pool);
+        }
+        Ok(info)
+    }
+
+    pub fn present(&mut self, draw: impl FnOnce(&mut [u8]) -> bool) -> Result<(), String> {
+        let layer = self.layer.as_ref().ok_or("layer hidden")?;
+        let pool = self.pool.as_mut().ok_or("no buffer pool")?;
+        let (w, h) = self.state.configured.unwrap();
+        if w == 0 || h == 0 {
+            return Err("missing layer size".into());
+        }
+        self.viewport.as_ref().unwrap().set_destination(w as i32, h as i32);
+        // Never overwrite a buffer still held by the compositor.
+        for buf in &self.buffers {
+            if let Some(canvas) = buf.canvas(pool) {
+                if !draw(canvas) {
+                    return Err("assembly render failed".into());
+                }
+                layer.wl_surface().damage_buffer(0, 0, 1280, 720);
+                buf.attach_to(layer.wl_surface()).map_err(|e| e.to_string())?;
+                layer.commit();
+                self.conn.flush().map_err(|e| e.to_string())?;
+                break;
+            }
+        }
+        Ok(())
+    }
+}

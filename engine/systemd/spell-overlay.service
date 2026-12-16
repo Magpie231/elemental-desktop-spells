@@ -1,5 +1,5 @@
 [Unit]
-Description=Elemental Desktop Spells: HDR overlay renderer
+Description=Elemental Desktop Spells: assembly overlay renderer
 Documentation=https://github.com/Magpie231/elemental-desktop-spells
 PartOf=graphical-session.target
 After=graphical-session.target spell-daemon.service

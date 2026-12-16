@@ -1,8 +1,37 @@
 # Elemental Desktop Spells — Production Bible
 
-> **Owner:** Gemini Neon (Lead)
-> **Status:** Frozen for Sprint 0 (`feat/00-konsole-summon`)
-> **Modification Rule:** Neither Astra 6.3 nor Fable 5.2 may alter contracts in this document or modify files outside their owned directories without a Lead revision commit here.
+## Assembly VFX standard · v0.2.0
+
+The project owner selected the hand-written assembly Pyre treatment over all
+earlier fire passes after comparing the rendered effects. Its rolling front,
+gold core, red cooling edge, ember drag and lit smoke are the visual reference
+for subsequent work. This is an art-direction decision. Benchmark changes on
+the target machine before making performance claims.
+
+**New visual effects start in assembly.** Write a dedicated x86-64 System V
+kernel for the distinctive physics or optical response. Keep projection,
+per-spell choreography and composition in the shared host. Reuse the exact
+same kernels for live playback, interactive review and offline export. Keep
+linear radiance above 1 through bloom, map into FP16 scRGB for compatible
+desktops and supply a tested transparent SDR path.
+
+Every new spell needs scalar reference checks for its assembly math, bounds
+and alpha tests, a reproducible seeded review, and a live interaction test
+covering activation, cancellation, inhibition and idle. Measure playback
+separately from offline capture. Check SDR and HDR negotiation separately
+from physical HDR panel calibration. Inspect the result in motion.
+
+For the unified release the artist and runtime work meet in
+`blender_pipeline/pyre_asm`, `engine/`, `packaging/` and `qa/assembly`.
+The new default replaces the older baked visual pipeline for spells 00–04.
+The numbered Sprint 0 requirements below remain historical references for
+that pipeline, including its ownership, asset gates and frame budgets.
+The assembly player uses monotonic elapsed time and fixed 1/60 s substeps.
+The audio manifests, IPC, inhibitor and side-button policy remain in use.
+Confluence latches with Side Forward and a fresh right-button press fuses
+the three bodies. See [the roadmap](ROADMAP.md) and [release checks](../qa/assembly/README.md).
+
+## Sprint 0 reference
 
 ---
 

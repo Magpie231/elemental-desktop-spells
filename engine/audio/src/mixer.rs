@@ -34,7 +34,42 @@ const JERK_FULL: f32 = 3.0e7;
 const WHOOSH_GUARD_S: f64 = 0.15;
 const CTRL_INTERVAL: u32 = 16;
 
+/// The cast timeline of one spell, seconds after its onset.
+#[derive(Clone, Copy)]
+pub struct Profile {
+    /// When the scheduled accent whoosh plays (`None`: only jerk fires it).
+    pub t_whoosh: Option<f64>,
+    /// The bed hands over to the tail between these two times.
+    pub t_xfade_start: f64,
+    pub t_xfade_end: f64,
+    /// Exact silence from here on.
+    pub t_end: f64,
+    /// Bed level while the spell is being channelled (`Cmd::Channel`).
+    pub channel_gain: f32,
+    /// The spell's own energy over the cast, 0..1: it keeps the bed's filter
+    /// open while the cursor rests.
+    pub energy: fn(f64) -> f32,
+}
+
+impl Profile {
+    /// 00_konsole_summon (SPEC 00 section 3).
+    pub const RIFT: Profile = Profile { t_whoosh: Some(T_WHOOSH), t_xfade_start: T_XFADE_START, t_xfade_end: T_XFADE_END, t_end: T_END, channel_gain: 0.0, energy: rift_energy };
+    /// 01_fire (SPEC 01 section 3), relative to the Ignition Burst: onset,
+    /// sub and the whip's accent together, the roar handing over to the
+    /// crackling tail in the first 0.45 s, silence 1.30 s after the burst.
+    pub const FIRE: Profile = Profile { t_whoosh: Some(0.0), t_xfade_start: 0.10, t_xfade_end: 0.45, t_end: 1.30, channel_gain: 0.8, energy: burst_energy };
+    /// 02_wind_smoke (SPEC 02 section 3), relative to the Wind Slash at
+    /// 0.60 s of the replay: onset, sub and accent together, the tail from
+    /// 0.10 s on (0.70 s) under the gale, which has handed over by 0.85 s
+    /// (1.45 s); silence 1.40 s after the slash (2.00 s).
+    pub const WATER: Profile = Profile { t_whoosh: Some(0.0), t_xfade_start: 0.15, t_xfade_end: 0.64, t_end: 1.50, channel_gain: 0.78, energy: burst_energy };
+
+    pub const WIND: Profile = Profile { t_whoosh: Some(0.0), t_xfade_start: 0.10, t_xfade_end: 0.85, t_end: 1.40, channel_gain: 0.8, energy: slash_energy };
+}
+
 pub enum Cmd {
+    /// Continuous channelling on or off: the bed sounds for as long as it is on.
+    Channel(bool),
     Preview,
     Cast { x: f32, seed: u32, intensity: f32, t_cmd_ns: u64 },
     Cancel,
@@ -167,7 +202,19 @@ fn rift_energy(t: f64) -> f32 {
     }
 }
 
+/// The Ignition Burst: full for the first 100 ms, gone when the tail has taken over.
+fn burst_energy(t: f64) -> f32 {
+    (1.0 - ((t - 0.10) / 0.35) as f32).clamp(0.0, 1.0)
+}
+
+/// The Wind Slash: the gale stays open while the arc dissolves.
+fn slash_energy(t: f64) -> f32 {
+    (1.0 - ((t - 0.20) / 0.65) as f32).clamp(0.0, 1.0)
+}
+
 pub struct Mixer {
+    profile: Profile,
+    channel: bool,
     bank: Arc<Bank>,
     pending_bank: Option<Arc<Bank>>,
     rate: f64,
@@ -200,7 +247,13 @@ pub struct Mixer {
 
 impl Mixer {
     pub fn new(bank: Arc<Bank>, out_rate: u32) -> Mixer {
+        Mixer::with_profile(bank, out_rate, Profile::RIFT)
+    }
+
+    pub fn with_profile(bank: Arc<Bank>, out_rate: u32, profile: Profile) -> Mixer {
         Mixer {
+            profile,
+            channel: false,
             bank,
             pending_bank: None,
             rate: out_rate as f64,
@@ -271,6 +324,16 @@ impl Mixer {
 
     pub fn command(&mut self, c: Cmd) {
         match c {
+            Cmd::Channel(on) => {
+                if on && !self.inhibited {
+                    if self.bed_gain < 1e-4 && self.cast.is_none() {
+                        self.bed_pos = self.bank.bed_loop.0 as f64;
+                    }
+                    self.channel = true;
+                } else {
+                    self.channel = false;
+                }
+            }
             Cmd::Preview => {
                 if !self.inhibited && self.cast.is_none() {
                     if self.bed_gain < 1e-4 {
@@ -330,12 +393,18 @@ impl Mixer {
                 self.tele.onset_rate = micro;
                 self.tele.casts += 1;
             }
-            Cmd::Cancel => self.cancelling = true,
+            Cmd::Cancel => {
+                self.cancelling = true;
+                self.channel = false;
+            }
             Cmd::Inhibit(on) => {
                 if on && !self.inhibited {
                     self.fade_frames = Some(0);
                     self.tele.inhibit_fade_ms = 0.0;
                     self.tele.inhibit_fade_peak = 0.0;
+                }
+                if on {
+                    self.channel = false;
                 }
                 self.inhibited = on;
             }
@@ -346,13 +415,15 @@ impl Mixer {
     fn kill_all(&mut self) {
         self.shots.clear();
         self.cast = None;
+        // `channel` is left alone: channelling that began while a cancel was
+        // still fading out carries on once the fade has finished.
         self.preview_left = 0;
         self.bed_gain = 0.0;
         self.svf = [Svf::default(); 2];
     }
 
     fn is_silent(&self) -> bool {
-        self.shots.is_empty() && self.cast.is_none() && self.preview_left <= 0 && self.bed_gain < 1e-4
+        self.shots.is_empty() && self.cast.is_none() && !self.channel && self.preview_left <= 0 && self.bed_gain < 1e-4
     }
 
     fn control(&mut self, rift: f32) {
@@ -417,7 +488,7 @@ impl Mixer {
         let fade_step = 1.0 / (self.bank.rtpc.inhibitor_fade_out_ms.max(1.0) * 0.001 * rate as f32);
 
         // A flick while a spell is being traced or is running fires the accent.
-        let live = self.cast.is_some() || self.preview_left > 0;
+        let live = self.cast.is_some() || self.preview_left > 0 || self.channel;
         if live && inp.jerk_peak > JERK_TRIGGER && self.since_whoosh as f64 > WHOOSH_GUARD_S * rate {
             let r = &self.bank.rtpc;
             let cursor = ((inp.speed_px_s - r.velocity_px_s_min) / (r.velocity_px_s_max - r.velocity_px_s_min).max(1.0)).clamp(0.0, 1.0);
@@ -432,35 +503,47 @@ impl Mixer {
 
             // Cast timeline, in output frames.
             let mut rift = 0.0;
-            let mut bed_target = if self.preview_left > 0 { PREVIEW_GAIN } else { 0.0 };
+            let pf = self.profile;
+            let idle_target = if self.channel {
+                pf.channel_gain
+            } else if self.preview_left > 0 {
+                PREVIEW_GAIN
+            } else {
+                0.0
+            };
+            let mut bed_target = idle_target;
             let mut scheduled = None;
+            let mut scheduled_tail = false;
             if let Some(c) = self.cast.as_mut() {
                 let t = c.frames as f64 / rate;
-                if c.frames == (T_WHOOSH * rate) as u64 {
+                if pf.t_whoosh.is_some_and(|w| c.frames == (w * rate) as u64) {
                     scheduled = Some((Src::Whoosh, c.pan));
-                } else if c.frames == (T_XFADE_START * rate) as u64 {
-                    scheduled = Some((Src::Tail, c.pan));
                 }
-                rift = rift_energy(t);
+                if c.frames == (pf.t_xfade_start * rate) as u64 {
+                    scheduled_tail = true;
+                }
+                rift = (pf.energy)(t);
                 // Equal-power crossfade of the bed into the tail.
-                let x = ((t - T_XFADE_START) / (T_XFADE_END - T_XFADE_START)).clamp(0.0, 1.0) as f32;
+                let x = ((t - pf.t_xfade_start) / (pf.t_xfade_end - pf.t_xfade_start)).clamp(0.0, 1.0) as f32;
                 bed_target = (x * FRAC_PI_2).cos();
                 if x >= 1.0 {
                     bed_target = 0.0;
                 }
                 c.frames += 1;
-                if t >= T_END {
+                if t >= pf.t_end {
                     self.cast = None;
                 }
             }
-            match scheduled {
-                Some((Src::Whoosh, pan)) => self.whoosh(1.0, Pan::Fixed(pan), 1.0),
-                Some((Src::Tail, _)) => {
+            if let Some((Src::Whoosh, pan)) = scheduled {
+                self.whoosh(1.0, Pan::Fixed(pan), 1.0);
+            }
+            match scheduled_tail {
+                true => {
                     let tail_rate = self.bank.tail.rate as f64;
-                    // Fully silent at T_END whatever the stem length.
-                    let end = ((T_END - T_XFADE_START) * tail_rate).min(self.bank.tail.frames as f64);
+                    // Fully silent at the end of the timeline whatever the stem length.
+                    let end = ((pf.t_end - pf.t_xfade_start) * tail_rate).min(self.bank.tail.frames as f64);
                     let rel = 0.30 * tail_rate;
-                    let attack = (T_XFADE_END - T_XFADE_START) * tail_rate;
+                    let attack = (pf.t_xfade_end - pf.t_xfade_start) * tail_rate;
                     self.push(Shot {
                         src: Src::Tail,
                         pos: 0.0,
@@ -945,6 +1028,114 @@ pub(crate) mod tests {
         assert!(rms(&out, 0) > rms(&out, 1), "accent should sit left at x=0.2");
         // Held jerk retriggers no faster than the guard interval.
         assert!(m.tele.whooshes <= 2, "{} whooshes in 0.3 s", m.tele.whooshes);
+    }
+
+    #[test]
+    fn fire_bed_roars_while_channelled_and_loops_until_released() {
+        let b = bank(|b| b.bed = tone(300.0, 2.4, 2, 0.8));
+        let mut m = Mixer::with_profile(b, SR, Profile::FIRE);
+        let inp = Inputs { speed_px_s: 1500.0, x_norm: 0.5, ..Default::default() };
+        assert!(rms(&render(&mut m, 0.2, inp), 0) == 0.0, "sound before channelling");
+        m.command(Cmd::Channel(true));
+        // Longer than the stem: the bed loops for as long as the fire burns.
+        let out = render(&mut m, 5.5, inp);
+        let w = |t: f64| rms(&out[(t * 96000.0) as usize..((t + 0.05) * 96000.0) as usize], 0);
+        assert!(w(0.3) > 0.05 && w(5.3) > 0.05, "bed {} / {}", w(0.3), w(5.3));
+        assert!(m.tele.bed_wraps >= 2 && !m.tele.silent);
+        m.command(Cmd::Channel(false));
+        let out = render(&mut m, 0.6, inp);
+        assert!(rms(&out[out.len() - 9600..], 0) < 1e-4, "bed still audible after release");
+        assert!(m.tele.silent);
+    }
+
+    #[test]
+    fn fire_burst_starts_onset_sub_and_accent_together_and_ends_at_1300_ms() {
+        for stem in 0..3 {
+            let b = bank(|b| match stem {
+                0 => b.onset = (0..4).map(|_| tone(900.0, 0.45, 1, 0.8)).collect(),
+                1 => b.sub = tone(50.0, 0.85, 1, 0.8),
+                _ => b.whoosh = tone(1200.0, 0.35, 1, 0.8),
+            });
+            let mut m = Mixer::with_profile(b, SR, Profile::FIRE);
+            m.command(Cmd::Channel(true));
+            render(&mut m, 0.7, Inputs { x_norm: 0.5, ..Default::default() });
+            m.command(cast(0.5, 4301));
+            let out = render(&mut m, 0.1, Inputs { x_norm: 0.5, ..Default::default() });
+            assert!(first_sound(&out, 0).unwrap() <= 2, "stem {stem} late: frame {:?}", first_sound(&out, 0));
+        }
+        // The roar hands over to the tail; all of it is silent 1.30 s after the burst.
+        let b = bank(|b| {
+            b.bed = tone(300.0, 2.4, 2, 0.8);
+            b.tail = tone(500.0, 1.4, 2, 0.8);
+            b.sub = tone(50.0, 0.9, 1, 0.8);
+        });
+        let mut m = Mixer::with_profile(b, SR, Profile::FIRE);
+        let inp = Inputs { x_norm: 0.5, ..Default::default() };
+        m.command(Cmd::Channel(true));
+        render(&mut m, 0.7, inp);
+        m.command(cast(0.5, 4301));
+        // The chord is released just after the whip.
+        let mut out = render(&mut m, 0.02, inp);
+        m.command(Cmd::Channel(false));
+        out.extend(render(&mut m, 1.6, inp));
+        let w = |t: f64| rms(&out[(t * 96000.0) as usize..((t + 0.05) * 96000.0) as usize], 0);
+        assert!(w(0.6) > 0.02, "tail missing: {}", w(0.6));
+        let end = (Profile::FIRE.t_end * SR as f64) as usize * 2;
+        assert!(out[end..].iter().all(|v| *v == 0.0), "sound after 1.30 s");
+        assert!(m.tele.silent);
+    }
+
+    #[test]
+    fn fire_inhibitor_cuts_the_roar_in_50_ms_and_it_stays_out() {
+        let b = bank(|b| b.bed = tone(300.0, 2.4, 2, 0.8));
+        let mut m = Mixer::with_profile(b, SR, Profile::FIRE);
+        let inp = Inputs { speed_px_s: 1500.0, x_norm: 0.5, ..Default::default() };
+        m.command(Cmd::Channel(true));
+        render(&mut m, 0.5, inp);
+        m.command(Cmd::Inhibit(true));
+        let out = render(&mut m, 0.2, inp);
+        let at = (0.051 * SR as f64) as usize * 2;
+        assert!(out[at..].iter().all(|v| *v == 0.0), "sound 51 ms after the inhibitor");
+        m.command(Cmd::Channel(true));
+        assert!(render(&mut m, 0.2, inp).iter().all(|v| *v == 0.0), "channelled while inhibited");
+    }
+
+    #[test]
+    fn channelling_that_starts_during_a_cancel_fade_is_not_lost() {
+        let b = bank(|b| b.bed = tone(300.0, 2.4, 2, 0.8));
+        let mut m = Mixer::with_profile(b, SR, Profile::FIRE);
+        let inp = Inputs { speed_px_s: 1500.0, x_norm: 0.5, ..Default::default() };
+        m.command(Cmd::Channel(true));
+        render(&mut m, 0.5, inp);
+        // The trail is cancelled and lit again at once (a replay starting over a burning trail).
+        m.command(Cmd::Cancel);
+        m.command(Cmd::Channel(true));
+        let out = render(&mut m, 1.0, inp);
+        assert!(rms(&out[out.len() - 9600..], 0) > 0.05, "the bed did not come back after the cancel fade");
+        m.command(Cmd::Cancel);
+        let out = render(&mut m, 0.3, inp);
+        assert!(rms(&out[out.len() - 4800..], 0) == 0.0 && m.tele.silent, "a plain cancel must end in silence");
+    }
+
+    #[test]
+    fn wind_slash_sounds_under_the_gale_and_is_silent_after_1400_ms() {
+        let b = bank(|b| {
+            b.bed = tone(300.0, 2.4, 2, 0.8);
+            b.tail = tone(500.0, 1.3, 2, 0.8);
+        });
+        let mut m = Mixer::with_profile(b, SR, Profile::WIND);
+        let inp = Inputs { speed_px_s: 1200.0, x_norm: 0.5, ..Default::default() };
+        m.command(Cmd::Channel(true));
+        render(&mut m, 0.3, inp);
+        m.command(Cmd::Cast { x: 0.5, seed: 4401, intensity: 1.0, t_cmd_ns: 0 });
+        m.command(Cmd::Channel(false));
+        let out = render(&mut m, 1.6, inp);
+        // Interleaved stereo: two values per frame.
+        let at = |t: f64| (t * SR as f64) as usize * 2;
+        assert!(rms(&out[at(0.0)..at(0.05)], 0) > 0.02, "no onset");
+        assert!(rms(&out[at(0.9)..at(1.2)], 0) > 1e-3, "tail gone before 1.2 s");
+        assert!(out[at(Profile::WIND.t_end)..].iter().all(|v| *v == 0.0), "not silent 1.40 s after the slash");
+        assert!(m.tele.silent);
     }
 
     #[test]

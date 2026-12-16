@@ -16,7 +16,10 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde_json::{json, Value};
 
 use crate::manifest::{self, Bank};
-use crate::mixer::{Cmd, Inputs, Mixer, Telemetry};
+use crate::mixer::{Cmd, Inputs, Mixer, Profile, Telemetry};
+
+/// Most spells one engine mixes at once.
+pub const MAX_SPELLS: usize = 4;
 
 /// Cork the stream after this long with nothing sounding and nothing armed.
 const IDLE_CORK: Duration = Duration::from_secs(3);
@@ -36,7 +39,7 @@ struct Shared {
     jerk_peak: AtomicU32,
     x: AtomicU32,
     last_warm_ns: AtomicU64,
-    tele: Mutex<(Telemetry, u64)>,
+    tele: Mutex<([Telemetry; MAX_SPELLS], u64)>,
     callbacks: AtomicU64,
     broken: AtomicBool,
     state: Mutex<State>,
@@ -46,8 +49,10 @@ struct Shared {
 struct State {
     stream: &'static str,
     error: Option<String>,
-    tier: Option<String>,
-    manifest: String,
+    /// Per spell, in the order given to `Engine::new`.
+    tiers: Vec<Option<String>>,
+    manifests: Vec<String>,
+    spells: Vec<String>,
     rate: u32,
     buffer_frames: Option<u32>,
     starts: u64,
@@ -55,7 +60,7 @@ struct State {
 }
 
 enum Ctl {
-    Mix(Cmd),
+    Mix(usize, Cmd),
     Warm,
     Inhibit(bool),
     Reload,
@@ -69,18 +74,30 @@ pub struct Engine {
 
 impl Engine {
     /// `enabled = false` gives an inert engine (daemon `--no-audio`).
-    pub fn new(assets_root: &Path, spell: &str, enabled: bool) -> Engine {
+    ///
+    /// Each spell is its asset directory name and its cast timeline; the
+    /// index in `spells` is what the other calls take as `spell`.
+    pub fn new(assets_root: &Path, spells: &[(&str, Profile)], enabled: bool) -> Engine {
+        assert!(!spells.is_empty() && spells.len() <= MAX_SPELLS);
         let shared = Arc::new(Shared::default());
+        {
+            let mut st = shared.state.lock().unwrap();
+            st.spells = spells.iter().map(|(n, _)| n.to_string()).collect();
+            st.tiers = vec![None; spells.len()];
+            st.manifests = vec![String::new(); spells.len()];
+        }
         shared.x.store(0.5f32.to_bits(), Ordering::Relaxed);
+        shared.tele.lock().unwrap().0.iter_mut().for_each(|t| t.silent = true);
         if !enabled {
             shared.state.lock().unwrap().stream = "disabled";
             return Engine { tx: None, shared };
         }
         let (tx, rx) = mpsc::channel();
-        let (sh, root, spell) = (shared.clone(), assets_root.to_owned(), spell.to_owned());
+        let (sh, root) = (shared.clone(), assets_root.to_owned());
+        let spells: Vec<(String, Profile)> = spells.iter().map(|(n, p)| (n.to_string(), *p)).collect();
         std::thread::Builder::new()
             .name("audio-ctl".into())
-            .spawn(move || control_thread(rx, sh, root, spell))
+            .spawn(move || control_thread(rx, sh, root, spells))
             .expect("spawn audio-ctl");
         Engine { tx: Some(tx), shared }
     }
@@ -111,21 +128,29 @@ impl Engine {
         }
     }
 
-    pub fn preview(&self) {
-        self.send(Ctl::Mix(Cmd::Preview));
+    pub fn preview(&self, spell: usize) {
+        self.send(Ctl::Mix(spell, Cmd::Preview));
     }
 
-    pub fn cast(&self, x_norm: f32, seed: u32, intensity: f32) {
-        self.send(Ctl::Mix(Cmd::Cast {
-            x: x_norm,
-            seed,
-            intensity,
-            t_cmd_ns: now_ns(),
-        }));
+    /// Continuous channelling of `spell` on or off (its bed sounds while on).
+    pub fn channel(&self, spell: usize, on: bool) {
+        self.send(Ctl::Mix(spell, Cmd::Channel(on)));
     }
 
-    pub fn cancel(&self) {
-        self.send(Ctl::Mix(Cmd::Cancel));
+    pub fn cast(&self, spell: usize, x_norm: f32, seed: u32, intensity: f32) {
+        self.send(Ctl::Mix(
+            spell,
+            Cmd::Cast {
+                x: x_norm,
+                seed,
+                intensity,
+                t_cmd_ns: now_ns(),
+            },
+        ));
+    }
+
+    pub fn cancel(&self, spell: usize) {
+        self.send(Ctl::Mix(spell, Cmd::Cancel));
     }
 
     pub fn set_inhibited(&self, on: bool) {
@@ -137,19 +162,25 @@ impl Engine {
         self.send(Ctl::Reload);
     }
 
-    pub fn telemetry(&self) -> Telemetry {
-        self.shared.tele.lock().unwrap().0
+    pub fn telemetry(&self, spell: usize) -> Telemetry {
+        self.shared.tele.lock().unwrap().0[spell.min(MAX_SPELLS - 1)]
     }
 
-    pub fn status(&self) -> Value {
+    /// Stream state plus the telemetry of one spell's mixer.
+    pub fn status(&self, spell: usize) -> Value {
         let st = self.shared.state.lock().unwrap().clone();
-        let (t, out_delay_ns) = *self.shared.tele.lock().unwrap();
+        let (all, out_delay_ns) = *self.shared.tele.lock().unwrap();
+        let spell = spell.min(st.spells.len().saturating_sub(1));
+        let t = all[spell];
+        let silent = all.iter().take(st.spells.len().max(1)).all(|t| t.silent);
         json!({
             "engine": "spell-audio (Rust DSP graph, ALSA -> PipeWire)",
             "stream": st.stream,
             "error": st.error,
-            "tier": st.tier,
-            "manifest": st.manifest,
+            "spell": st.spells.get(spell),
+            "tier": st.tiers.get(spell).cloned().flatten(),
+            "manifest": st.manifests.get(spell),
+            "tiers": st.spells.iter().zip(&st.tiers).map(|(n, t)| (n.clone(), json!(t))).collect::<serde_json::Map<String, Value>>(),
             "sample_rate_hz": st.rate,
             "buffer_frames": st.buffer_frames,
             "stream_starts": st.starts,
@@ -175,18 +206,20 @@ impl Engine {
                 "accent_whooshes": t.whooshes,
             },
             "voices": t.voices,
-            "silent": t.silent,
+            "silent": silent,
         })
     }
 }
 
 struct Out {
     stream: cpal::Stream,
-    cmd: Sender<Cmd>,
+    cmd: Sender<(usize, Cmd)>,
     playing: bool,
 }
 
-fn open(bank: Arc<Bank>, shared: Arc<Shared>) -> Result<(Out, u32, Option<u32>), String> {
+type Banks = Vec<(Option<Arc<Bank>>, Profile)>;
+
+fn open(banks: &Banks, shared: Arc<Shared>) -> Result<(Out, u32, Option<u32>), String> {
     // Ask for a 128-frame (2.67 ms) node latency unless the user chose one.
     // The variable covers a native pipewire-alsa default device; where the
     // ALSA default is the PulseAudio plug-in (pipewire-pulse) the same request
@@ -197,33 +230,57 @@ fn open(bank: Arc<Bank>, shared: Arc<Shared>) -> Result<(Out, u32, Option<u32>),
         std::env::set_var("PIPEWIRE_LATENCY", format!("{WANT_FRAMES}/{WANT_RATE}"));
     }
     let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
-    let build = |buffer: cpal::BufferSize| -> Result<(cpal::Stream, Sender<Cmd>), String> {
+    let build = |buffer: cpal::BufferSize| -> Result<(cpal::Stream, Sender<(usize, Cmd)>), String> {
         let config = cpal::StreamConfig {
             channels: 2,
             sample_rate: cpal::SampleRate(WANT_RATE),
             buffer_size: buffer,
         };
-        let (tx, rx): (Sender<Cmd>, Receiver<Cmd>) = mpsc::channel();
-        let mut mixer = Mixer::new(bank.clone(), WANT_RATE);
+        let (tx, rx): (Sender<(usize, Cmd)>, Receiver<(usize, Cmd)>) = mpsc::channel();
+        // One mixer per spell that has stems; their outputs are summed.
+        let mut mixers: Vec<Option<Mixer>> = banks.iter().map(|(b, p)| b.as_ref().map(|b| Mixer::with_profile(b.clone(), WANT_RATE, *p))).collect();
+        let mut scratch = vec![0.0f32; 16384];
         let (sh, sh_err) = (shared.clone(), shared.clone());
         let stream = device
             .build_output_stream(
                 &config,
                 move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                    while let Ok(c) = rx.try_recv() {
-                        mixer.command(c);
+                    while let Ok((i, c)) = rx.try_recv() {
+                        if let Some(Some(m)) = mixers.get_mut(i) {
+                            m.command(c);
+                        }
                     }
                     let inp = Inputs {
                         speed_px_s: f32::from_bits(sh.speed.load(Ordering::Relaxed)),
                         jerk_peak: f32::from_bits(sh.jerk_peak.swap(0, Ordering::Relaxed)),
                         x_norm: f32::from_bits(sh.x.load(Ordering::Relaxed)),
                     };
-                    mixer.render(data, inp, now_ns());
+                    let now = now_ns();
+                    let mut first = true;
+                    for m in mixers.iter_mut().flatten() {
+                        if first {
+                            m.render(data, inp, now);
+                            first = false;
+                        } else if data.len() <= scratch.len() {
+                            let tmp = &mut scratch[..data.len()];
+                            m.render(tmp, inp, now);
+                            if !m.tele.silent {
+                                for (o, t) in data.iter_mut().zip(tmp.iter()) {
+                                    *o = (*o + *t).clamp(-1.0, 1.0);
+                                }
+                            }
+                        }
+                    }
                     sh.callbacks.fetch_add(1, Ordering::Relaxed);
                     if let Ok(mut t) = sh.tele.try_lock() {
                         let ts = info.timestamp();
                         let delay = ts.playback.duration_since(&ts.callback).map(|d| d.as_nanos() as u64).unwrap_or(0);
-                        *t = (mixer.tele, delay);
+                        for (slot, m) in t.0.iter_mut().zip(&mixers) {
+                            if let Some(m) = m {
+                                *slot = m.tele;
+                            }
+                        }
+                        t.1 = delay;
                     }
                 },
                 move |e| {
@@ -245,42 +302,52 @@ fn open(bank: Arc<Bank>, shared: Arc<Shared>) -> Result<(Out, u32, Option<u32>),
     Ok((Out { stream, cmd, playing: false }, WANT_RATE, frames))
 }
 
-fn control_thread(rx: Receiver<Ctl>, shared: Arc<Shared>, root: PathBuf, spell: String) {
-    let load = |shared: &Shared| -> Option<Arc<Bank>> {
-        let path = manifest::manifest_path(&root, &spell);
+fn control_thread(rx: Receiver<Ctl>, shared: Arc<Shared>, root: PathBuf, spells: Vec<(String, Profile)>) {
+    let load = |shared: &Shared| -> Banks {
         let mut st = shared.state.lock().unwrap();
-        st.manifest = path.display().to_string();
-        match manifest::load(&path) {
-            Ok(b) => {
-                st.tier = Some(b.tier.clone());
-                st.error = None;
-                Some(Arc::new(b))
-            }
-            Err(e) => {
-                st.tier = None;
-                st.error = Some(e);
-                st.stream = "no stems";
-                None
+        let mut banks = Banks::new();
+        let mut errors = Vec::new();
+        for (i, (spell, profile)) in spells.iter().enumerate() {
+            let path = manifest::manifest_path(&root, spell);
+            st.manifests[i] = path.display().to_string();
+            match manifest::load(&path) {
+                Ok(b) => {
+                    st.tiers[i] = Some(b.tier.clone());
+                    banks.push((Some(Arc::new(b)), *profile));
+                }
+                Err(e) => {
+                    st.tiers[i] = None;
+                    errors.push(e);
+                    banks.push((None, *profile));
+                }
             }
         }
+        st.error = if errors.is_empty() { None } else { Some(errors.join("; ")) };
+        if banks.iter().all(|(b, _)| b.is_none()) {
+            st.stream = "no stems";
+        }
+        banks
     };
+    let any = |banks: &Banks| banks.iter().any(|(b, _)| b.is_some());
     let mut bank = load(&shared);
     let mut out: Option<Out> = None;
     let mut inhibited = false;
     let mut cork_at: Option<Instant> = None;
     let mut last_activity = Instant::now();
-    if bank.is_some() {
+    if any(&bank) {
         shared.state.lock().unwrap().stream = "closed";
     }
 
     // Start (or resume) the stream; true when it is running afterwards.
-    let ensure = |out: &mut Option<Out>, bank: &Option<Arc<Bank>>, shared: &Arc<Shared>| -> bool {
-        let Some(bank) = bank else { return false };
+    let ensure = |out: &mut Option<Out>, bank: &Banks, shared: &Arc<Shared>| -> bool {
+        if !bank.iter().any(|(b, _)| b.is_some()) {
+            return false;
+        }
         if shared.broken.swap(false, Ordering::Relaxed) {
             *out = None;
         }
         if out.is_none() {
-            match open(bank.clone(), shared.clone()) {
+            match open(bank, shared.clone()) {
                 Ok((o, rate, frames)) => {
                     let mut st = shared.state.lock().unwrap();
                     st.rate = rate;
@@ -334,39 +401,45 @@ fn control_thread(rx: Receiver<Ctl>, shared: Arc<Shared>, root: PathBuf, spell: 
                     last_activity = Instant::now();
                 }
             }
-            Ok(Ctl::Mix(c)) => {
-                let needs_stream = matches!(c, Cmd::Preview | Cmd::Cast { .. });
+            Ok(Ctl::Mix(i, c)) => {
+                let needs_stream = matches!(c, Cmd::Preview | Cmd::Cast { .. } | Cmd::Channel(true));
                 if needs_stream && (inhibited || !ensure(&mut out, &bank, &shared)) {
                     continue;
                 }
                 last_activity = Instant::now();
                 if let Some(o) = &out {
-                    let _ = o.cmd.send(c);
+                    let _ = o.cmd.send((i, c));
                 }
             }
             Ok(Ctl::Inhibit(on)) => {
                 inhibited = on;
                 if let Some(o) = &out {
-                    let _ = o.cmd.send(Cmd::Inhibit(on));
+                    for i in 0..bank.len() {
+                        let _ = o.cmd.send((i, Cmd::Inhibit(on)));
+                    }
                 }
                 if on {
                     // Let the 50 ms fade play out, then stop the callbacks.
-                    let fade = bank.as_ref().map(|b| b.rtpc.inhibitor_fade_out_ms).unwrap_or(50.0);
+                    let fade = bank.iter().filter_map(|(b, _)| b.as_ref()).map(|b| b.rtpc.inhibitor_fade_out_ms).fold(50.0f32, f32::max);
                     cork_at = Some(Instant::now() + Duration::from_micros((fade * 1000.0) as u64 + 30_000));
                 } else {
                     cork_at = None;
                 }
             }
             Ok(Ctl::Reload) => {
+                let old: Vec<bool> = bank.iter().map(|(b, _)| b.is_some()).collect();
                 bank = load(&shared);
-                match (&bank, &out) {
-                    (Some(b), Some(o)) => {
-                        let _ = o.cmd.send(Cmd::Swap(b.clone()));
+                // A spell that gained or lost its stems needs a new set of mixers.
+                if bank.iter().map(|(b, _)| b.is_some()).ne(old.iter().copied()) {
+                    out = None;
+                } else if let Some(o) = &out {
+                    for (i, (b, _)) in bank.iter().enumerate() {
+                        if let Some(b) = b {
+                            let _ = o.cmd.send((i, Cmd::Swap(b.clone())));
+                        }
                     }
-                    (None, _) => out = None,
-                    _ => {}
                 }
-                if bank.is_some() && out.is_none() {
+                if any(&bank) && out.is_none() {
                     shared.state.lock().unwrap().stream = "closed";
                 }
             }
@@ -378,7 +451,7 @@ fn control_thread(rx: Receiver<Ctl>, shared: Arc<Shared>, root: PathBuf, spell: 
             cork(&mut out, &shared);
         }
         let playing = out.as_ref().is_some_and(|o| o.playing);
-        if playing && !inhibited && last_activity.elapsed() > IDLE_CORK && shared.tele.lock().unwrap().0.silent {
+        if playing && !inhibited && last_activity.elapsed() > IDLE_CORK && shared.tele.lock().unwrap().0.iter().take(bank.len()).all(|t| t.silent) {
             cork(&mut out, &shared);
         }
     }

@@ -1,12 +1,14 @@
-//! spell-overlay: click-through HDR Vulkan overlay on the hero output.
+//! spell-overlay: assembly VFX, with an archived Vulkan rift renderer.
 //!
 //! Asleep (no surface, no swapchain, no frames) until spell-daemon reports a
 //! trace preview or a cast; asleep again as soon as the spell has played out
 //! and the fluid grid is still, and at once when the inhibitor engages.
 
+mod assembly;
 mod assets;
 mod choreo;
 mod gpu;
+mod hdr;
 mod ktx;
 mod render;
 mod wl;
@@ -32,6 +34,7 @@ const ENERGY_SLEEP: f32 = 1e-4;
 const CANCEL_FADE_S: f32 = 0.15;
 
 struct Args {
+    legacy: bool,
     hero: String,
     assets: PathBuf,
     hdr: Option<bool>,
@@ -47,6 +50,7 @@ struct Args {
 fn usage() -> ! {
     eprintln!(
         "spell-overlay [options]\n\
+         \x20 --legacy               archived Vulkan rift renderer (also used by --offscreen)\n\
          \x20 --hero NAME            hero output (default DP-1)\n\
          \x20 --assets DIR           spell assets directory (default: $SPELL_ASSETS or ./assets)\n\
          \x20 --hdr auto|on|off      scRGB FP16 swapchain when offered (default auto)\n\
@@ -63,6 +67,7 @@ fn usage() -> ! {
 
 fn parse_args() -> Args {
     let mut a = Args {
+        legacy: false,
         hero: "DP-1".into(),
         assets: std::env::var_os("SPELL_ASSETS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("assets")),
         hdr: None,
@@ -78,6 +83,7 @@ fn parse_args() -> Args {
     while let Some(arg) = it.next() {
         let mut val = || it.next().unwrap_or_else(|| usage());
         match arg.as_str() {
+            "--legacy" => a.legacy = true,
             "--hero" => a.hero = val(),
             "--assets" => a.assets = PathBuf::from(val()),
             "--hdr" => {
@@ -237,7 +243,14 @@ impl Stage {
     }
 
     fn start(&mut self, cast: Cast, t0_ns: u64) {
-        self.run = Some(Running { cast, t0_ns, spawned: 0, cancelled_ns: None, first_frame_ms: None, first_tear_ms: None });
+        self.run = Some(Running {
+            cast,
+            t0_ns,
+            spawned: 0,
+            cancelled_ns: None,
+            first_frame_ms: None,
+            first_tear_ms: None,
+        });
         self.preview_until_ns = 0;
     }
 
@@ -305,7 +318,16 @@ impl Stage {
         } else if now < self.preview_until_ns && now - self.last_wisp_ns >= 16_000_000 {
             // TracePreview: faint shard wisps trailing the cursor.
             self.last_wisp_ns = now;
-            p.spawn = Spawn { start: self.pool_head, count: 1, origin: self.pointer, radii: [6.0, 6.0], speed: 110.0, seed: (now / 1_000_000) as u32, life_scale: 0.45, size_scale: 0.45 };
+            p.spawn = Spawn {
+                start: self.pool_head,
+                count: 1,
+                origin: self.pointer,
+                radii: [6.0, 6.0],
+                speed: 110.0,
+                seed: (now / 1_000_000) as u32,
+                life_scale: 0.45,
+                size_scale: 0.45,
+            };
         }
         if p.spawn.count > 0 {
             self.pool_head = (self.pool_head + p.spawn.count) % POOL_SIZE;
@@ -402,7 +424,8 @@ impl App {
         }
         let vk_surface = self.renderer.gpu.wl_surface(display, surface)?;
         let swap = self.renderer.create_swap(vk_surface, self.args.hdr.unwrap_or(true))?;
-        self.stats.last_swapchain = Some(json!({"format": format!("{:?}", swap.format), "hdr": swap.hdr, "extent_px": [swap.extent.width, swap.extent.height]}));
+        self.stats.last_swapchain =
+            Some(json!({"format": format!("{:?}", swap.format), "hdr": swap.hdr, "extent_px": [swap.extent.width, swap.extent.height]}));
         self.swap = Some(swap);
         self.rects_dirty = true;
         self.last_frame_ns = 0;
@@ -452,14 +475,25 @@ impl App {
     fn drain_inbox(&mut self) {
         let (pointer, windows, events, inhibited, controls, lost) = {
             let mut g = self.inbox.lock().unwrap();
-            (g.pointer.take(), g.windows.take(), std::mem::take(&mut g.events), g.inhibited.take(), std::mem::take(&mut g.controls), std::mem::take(&mut g.disconnected))
+            (
+                g.pointer.take(),
+                g.windows.take(),
+                std::mem::take(&mut g.events),
+                g.inhibited.take(),
+                std::mem::take(&mut g.controls),
+                std::mem::take(&mut g.disconnected),
+            )
         };
         if let Some(p) = pointer {
             self.stage.pointer = [p.x_px, p.y_px];
         }
         if let Some(w) = windows {
             // Colliders: windows on the hero output, in hero px.
-            self.rects = w.iter().filter(|r| r.output_id == 0 && r.flags & winflag::COLLIDER_ENABLED != 0 && r.flags & winflag::MINIMIZED == 0).map(|r| [r.x_px, r.y_px, r.w_px, r.h_px]).collect();
+            self.rects = w
+                .iter()
+                .filter(|r| r.output_id == 0 && r.flags & winflag::COLLIDER_ENABLED != 0 && r.flags & winflag::MINIMIZED == 0)
+                .map(|r| [r.x_px, r.y_px, r.w_px, r.h_px])
+                .collect();
             self.rects_dirty = true;
         }
         if let Some(i) = inhibited {
@@ -477,7 +511,16 @@ impl App {
                     self.stage.preview_until_ns = now_ns() + PREVIEW_HOLD_NS;
                 }
                 phase::CAST_ONSET => {
-                    self.stage.start(Cast { origin: [e.origin_x_px, e.origin_y_px], bbox_h: e.bbox_h_px, intensity: e.intensity, rotation: e.param1, seed: e.seed }, e.timestamp_ns);
+                    self.stage.start(
+                        Cast {
+                            origin: [e.origin_x_px, e.origin_y_px],
+                            bbox_h: e.bbox_h_px,
+                            intensity: e.intensity,
+                            rotation: e.param1,
+                            seed: e.seed,
+                        },
+                        e.timestamp_ns,
+                    );
                     self.stats.casts += 1;
                 }
                 phase::CANCEL => {
@@ -513,7 +556,11 @@ impl App {
             self.stats.gpu_ms.push(ms);
         }
         // Clamped monotonic dt: the first frame after waking uses one 120 Hz step.
-        let dt = if self.last_frame_ns == 0 { 1.0 / 120.0 } else { ((now - self.last_frame_ns) as f32 * 1e-9).clamp(1.0 / 1000.0, 1.0 / 20.0) };
+        let dt = if self.last_frame_ns == 0 {
+            1.0 / 120.0
+        } else {
+            ((now - self.last_frame_ns) as f32 * 1e-9).clamp(1.0 / 1000.0, 1.0 / 20.0)
+        };
         if self.last_frame_ns != 0 {
             self.stats.interval_ms.push((now - self.last_frame_ns) as f32 * 1e-6);
         }
@@ -534,7 +581,9 @@ impl App {
                 self.stats.last_first_tear_ms = r.first_tear_ms;
             }
         }
-        let ok = self.renderer.frame(self.swap.as_ref().unwrap(), &p.desc(dt, self.rects_dirty.then_some(&self.rects[..])))?;
+        let ok = self
+            .renderer
+            .frame(self.swap.as_ref().unwrap(), &p.desc(dt, self.rects_dirty.then_some(&self.rects[..])))?;
         self.rects_dirty = false;
         self.stage.settle(now, fb.energy, p.finished);
         Ok(ok)
@@ -551,14 +600,27 @@ fn offscreen(args: &Args, dir: &std::path::Path) -> Result<(), String> {
     let mut r = Renderer::new(gpu, assets, w, h)?;
     r.clear_pool();
     let mut stage = Stage::default();
-    let cast = Cast { origin: [w as f32 * 0.5, h as f32 * 0.5], bbox_h: 560.0, intensity: 1.0, rotation: 0.0, seed: args.seed };
+    let cast = Cast {
+        origin: [w as f32 * 0.5, h as f32 * 0.5],
+        bbox_h: 560.0,
+        intensity: 1.0,
+        rotation: 0.0,
+        seed: args.seed,
+    };
     let base = 1_000_000_000u64;
     stage.start(cast, base);
     let step_ns = 1_000_000_000u64 / 120;
     let (mut gpu_ms, mut keys, mut idle_at) = (Vec::new(), Vec::new(), None);
     let mut rects_once = Some(Vec::<[i32; 4]>::new());
     let mut video = match &args.raw_video {
-        Some(path) => Some(std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?),
+        Some(path) => Some(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?,
+        ),
         None => None,
     };
     for i in 0..=260u64 {
@@ -571,7 +633,11 @@ fn offscreen(args: &Args, dir: &std::path::Path) -> Result<(), String> {
         }
         let p = stage.plan(now, r.assets.rift.frame_count);
         // Key frames: the first step at or past each key time.
-        let key = args.keys.iter().copied().find(|k| t + 0.5 / 120.0 >= *k && !keys.iter().any(|(q, _): &(f32, f64)| q == k));
+        let key = args
+            .keys
+            .iter()
+            .copied()
+            .find(|k| t + 0.5 / 120.0 >= *k && !keys.iter().any(|(q, _): &(f32, f64)| q == k));
         let rects = rects_once.take();
         let px = r.frame_offscreen(&p.desc(1.0 / 120.0, rects.as_deref()), key.is_some() || video.is_some())?;
         stage.settle(now, fb.energy, p.finished);
@@ -620,11 +686,17 @@ fn main() {
         }
         return;
     }
+    if !args.legacy {
+        return assembly::run(&args).unwrap_or_else(|e| die(&e));
+    }
     let wl = wl::Wl::connect(&args.hero).unwrap_or_else(|e| die(&e));
     let info = wl.hero_info().unwrap_or_else(|| die("no outputs"));
     let gpu = gpu::Gpu::new().unwrap_or_else(|e| die(&e));
     let assets = assets::Assets::load(&gpu, &args.assets, SPELL_DIR).unwrap_or_else(|e| die(&e));
-    eprintln!("spell-overlay: {} on {}x{} ({}), assets tier {}", gpu.device_name, info.w, info.h, args.hero, assets.tier);
+    eprintln!(
+        "spell-overlay: {} on {}x{} ({}), assets tier {}",
+        gpu.device_name, info.w, info.h, args.hero, assets.tier
+    );
     let mut renderer = Renderer::new(gpu, assets, info.w, info.h).unwrap_or_else(|e| die(&e));
     renderer.hdr_peak = (args.peak_nits / args.sdr_white_nits).max(1.0);
     renderer.clear_pool();
@@ -633,7 +705,10 @@ fn main() {
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     {
         let inbox = inbox.clone();
-        std::thread::Builder::new().name("ipc".into()).spawn(move || ipc_thread(inbox, wake_fd)).unwrap();
+        std::thread::Builder::new()
+            .name("ipc".into())
+            .spawn(move || ipc_thread(inbox, wake_fd))
+            .unwrap();
     }
 
     let mut app = App {
@@ -654,7 +729,18 @@ fn main() {
     loop {
         if app.swap.is_none() {
             // Asleep: block until the daemon or the compositor has something to say.
-            let mut fds = [libc::pollfd { fd: app.wl.fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: wake_fd, events: libc::POLLIN, revents: 0 }];
+            let mut fds = [
+                libc::pollfd {
+                    fd: app.wl.fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: wake_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
             unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
         }
         let mut drained = 0u64;

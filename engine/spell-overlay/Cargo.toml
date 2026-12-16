@@ -1,6 +1,6 @@
 [package]
 name = "spell-overlay"
-description = "Click-through 4K/120Hz HDR Vulkan layer-shell overlay for Elemental Desktop Spells"
+description = "Click-through assembly VFX with scRGB or SDR Wayland presentation"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
