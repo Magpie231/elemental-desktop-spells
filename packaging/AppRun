@@ -6,7 +6,7 @@ export SPELL_ASSETS="$root/usr/share/elemental-spells/assets"
 libs="$root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 case "${1:-}" in
   --help|-h)
-    echo "Elemental Desktop Spells   |   Solar preview, based on 0.2.1"
+    echo "Elemental Desktop Spells   |   0.3.0 · Solar"
     echo "  No arguments opens the interactive player. Press 1–5 for a spell."
     echo "  --desktop [--element fire|water|wind|confluence] starts the live KDE Wayland overlay."
     echo "  Hold middle mouse, point to an element and release. Release at center to cancel."

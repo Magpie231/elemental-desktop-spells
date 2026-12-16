@@ -1,6 +1,6 @@
 # Assembly release checks · 0.2.1
 
-For the Solar preview use the [new test matrix, results and reel commands](../solar/README.md).
+For Solar v0.3.0 use the [new test matrix, results and reel commands](../solar/README.md).
 The private KWin harness in this directory also exercises the new renderer.
 The measurements and release instructions below describe v0.2.1.
 

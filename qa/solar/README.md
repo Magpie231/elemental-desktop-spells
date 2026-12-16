@@ -159,8 +159,7 @@ SPELL_TEST_PLAYER=fullscreen SPELL_TEST_HZ=120 SPELL_TEST_PRESENT=hdr "$desk" "$
 The HDR tests require scRGB support in the virtual surface. The auto test
 above assumes KWin's virtual output reports an 80-nit target. Adjust
 `SPELL_TEST_TARGET_NITS` and the expected format on other systems.
-On the test
-machine KWin advertised a 119.94 Hz mode for the requested 120 Hz timing.
+On the test machine KWin advertised a 119.94 Hz mode for the requested 120 Hz timing.
 `SPELL_TEST_NATIVE=1` can additionally require direct storage writes.
 `SPELL_NATIVE=0` forces the blit comparison. `SPELL_PRESENT_MODE=fifo`
 disables mailbox. `SPELL_LEAD_US=0` disables phase alignment to monotonic

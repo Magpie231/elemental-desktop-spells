@@ -580,6 +580,46 @@ A ready semaphore belongs to one acquired swapchain image. A command slot
 has its own retirement fence. The overlay prefers storage writes to FP16
 swapchain views and keeps separate paths for blitting and shared memory.
 
+### Packaged overlay with automatic colour selection
+
+I repeated the six-second sweep and tail with the packaged renderer at
+`a1c3fba`. On this virtual output, automatic mode chose SDR and the
+explicit `SPELL_HDR=on` request chose scRGB. A through F are separate
+sessions with varying background load. D through F include the median
+device-wide GPU busy reading. The 60 Hz column counts commits made while
+the adaptive limiter was active.
+
+| Output | Commits | Distinct | Discarded | Repeated | Late intervals | 60 Hz | Lag p99 ms | GPU busy |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| scRGB A | 151 | 151 | 0 | 0 | 150 | 146 | 147.954 | — |
+| scRGB B | 502 | 488 | 8 | 6 | 95 | 477 | 46.495 | — |
+| scRGB C | 185 | 150 | 34 | 1 | 148 | 176 | 139.911 | — |
+| scRGB D | 982 | 977 | 1 | 4 | 4 | 0 | 22.067 | 80% |
+| scRGB E | 982 | 973 | 2 | 7 | 9 | 0 | 13.736 | 79% |
+| scRGB F | 982 | 980 | 1 | 1 | 1 | 0 | 13.735 | 81.5% |
+| SDR A | 656 | 639 | 7 | 10 | 44 | 323 | 36.516 | — |
+| SDR B | 982 | 884 | 8 | 90 | 97 | 0 | 22.073 | — |
+| SDR C | 982 | 880 | 5 | 97 | 103 | 0 | 22.073 | — |
+| SDR D | 982 | 911 | 14 | 57 | 71 | 0 | 22.072 | 71% |
+| SDR E | 982 | 909 | 0 | 73 | 73 | 0 | 13.735 | 59% |
+| SDR F | 982 | 953 | 2 | 27 | 28 | 0 | 13.735 | 60% |
+
+In scRGB A, advancing input and simulation took 58.443 ms at the
+median on the host. The longest measured individual GPU simulation
+step was 1.044 ms. The GPU timestamps exclude queue and host waits.
+These trials show why render timings alone cannot predict how many
+frames a compositor will display.
+
+I also ran a second 4K renderer with a 1920×1080×128 volume and 96
+ray samples. During overlap the GPU busy counter reached a median of
+100%. With three simulation upload slots the overlay delivered 17.7
+and 17.6 distinct updates per second. Six slots cut median host step
+time from over 36 ms to at most 0.050 ms, yet delivered only 13.9
+and 14.7 updates per second. KWin discarded 54 of 104 and 51 of 101
+commits in those two six-slot runs. Grouping simulation and draw
+submissions also failed to give a consistent gain. The release keeps
+three slots and separate submissions.
+
 ### Checking actual output on a 4K desktop
 
 I ran the packaged overlay over a synthetic sixteen-step grey ramp inside
@@ -791,7 +831,8 @@ tone mapping and physical brightness remain unmeasured.
   address, undefined-behaviour and float-cast-overflow sanitizer runs
   passed. Leak detection was enabled on the CPU runs only. Hand-written
   assembly has separate sentinel and scalar-reference tests.
-- The isolated KWin matrix passed 23 cases, covering HDR, Vulkan SDR,
+- The isolated KWin matrix passed 26 cases, covering HDR, automatic colour
+  selection, Vulkan SDR,
   shared memory, the assembly fallback, the wheel, the Konsole marker,
   fullscreen, window resizing, pacing and smoke figures disabled. The
   [desktop harness](../assembly/README.md) uses synthetic input.

@@ -1,6 +1,6 @@
 # Elemental Desktop Spells — Production Bible
 
-## Solar preview · 2026-12-16
+## Solar v0.3.0 · 2026-12-16
 
 The shared host still accepts reference-space pointer positions, held state
 and a one-tick cast edge. Preserve its 60 Hz timeline, seeded emission order,

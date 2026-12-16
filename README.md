@@ -3,14 +3,14 @@
 Draw a burning trail, throw a crown of water, shear a ribbon of mist, summon
 Konsole through an arcane rift or fuse three orbiting elements into one core.
 
-**Solar preview** builds on Pyre's hand-written assembly. A discrete Vulkan
+**Solar 0.3.0** builds on Pyre's hand-written assembly. A discrete Vulkan
 1.3 GPU now simulates the flow, lights the smoke and shades particles at
 the output resolution. The original x86-64 renderer is still available.
 See [measurements and review frames](qa/solar/README.md) for the RX 7900 XT
-and Ryzen 7 9800X3D. The release links below cover earlier builds.
+and Ryzen 7 9800X3D.
 
-[Download the Linux AppImage](https://github.com/Magpie231/elemental-desktop-spells/releases/latest) ·
-[Watch the five spells](https://github.com/Magpie231/elemental-desktop-spells/releases/download/v0.2.0/Elemental-Showcase.mp4) ·
+[Download the Linux AppImage](https://github.com/Magpie231/elemental-desktop-spells/releases/tag/v0.3.0) ·
+[Review the five spells](qa/solar/README.md) ·
 [Roadmap](docs/ROADMAP.md)
 
 ![A skull forms in the smoke as the sun lifts over the water](qa/solar/dawn.png)
@@ -27,7 +27,7 @@ chmod +x Elemental-Desktop-Spells-x86_64.AppImage
 ./Elemental-Desktop-Spells-x86_64.AppImage
 ```
 
-For a build from this branch, try the extended Fire study over a reflective
+Try the extended Fire study over a reflective
 shore. Use `--scrgb` for an FP16 HDR window on a compatible compositor.
 The default player and video export use SDR. Both modes contain bright flashes.
 

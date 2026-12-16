@@ -1,6 +1,6 @@
 # engine/
 
-## Solar preview
+## Solar v0.3.0
 
 `spell-overlay` hosts [Pyre and Solar](../blender_pipeline/pyre_asm/README.md).
 The Rust client owns the click-through Wayland layer. It subscribes to the
