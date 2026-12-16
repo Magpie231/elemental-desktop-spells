@@ -5,9 +5,9 @@ build/pyre: main.cpp pyre.hpp build/pyre.o confluence.cpp confluence.S elements.
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) main.cpp build/pyre.o confluence.cpp confluence.S elements.cpp elements.S flame.S -o $@ $(SDL)
 
-build/test: test.cpp pyre.hpp build/pyre.o confluence.cpp confluence.S elements.cpp elements.S flame.S
+build/test: test.cpp pyre.hpp build/pyre.o confluence.cpp confluence.S elements.cpp elements.S flame.S wheel.cpp wheel.S
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) -UNDEBUG test.cpp build/pyre.o confluence.cpp confluence.S elements.cpp elements.S flame.S -o $@
+	$(CXX) $(CXXFLAGS) -UNDEBUG test.cpp build/pyre.o confluence.cpp confluence.S elements.cpp elements.S flame.S wheel.cpp wheel.S -o $@
 
 .PHONY: test preview
 test: build/test build/pyre

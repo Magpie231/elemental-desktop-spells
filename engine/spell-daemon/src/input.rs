@@ -106,14 +106,14 @@ struct Dev {
     buttons: u32,
 }
 
-fn open_all(ctl: &InputCtl) -> Vec<Dev> {
+fn open_all(ctl: &InputCtl, nodes: &[String]) -> Vec<Dev> {
     let mut devs = Vec::new();
     let mut denied = false;
-    for node in mouse_nodes() {
+    for node in nodes {
         match std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(&node)
+            .open(node)
         {
             Ok(file) => {
                 let clk: libc::c_int = libc::CLOCK_MONOTONIC;
@@ -150,7 +150,8 @@ pub fn run(ctl: Arc<InputCtl>, tx: Sender<Evt>) {
     let mut buf = [0u8; 24 * 64];
     loop {
         ctl.wait_while_paused();
-        let mut devs = open_all(&ctl);
+        let nodes = mouse_nodes();
+        let mut devs = open_all(&ctl, &nodes);
         if devs.is_empty() {
             // No mouse, or no permission: look again later.
             std::thread::sleep(std::time::Duration::from_secs(5));
@@ -172,7 +173,7 @@ pub fn run(ctl: Arc<InputCtl>, tx: Sender<Evt>) {
                 break 'read;
             }
             if r == 0 {
-                if mouse_nodes().len() != devs.len() {
+                if mouse_nodes() != nodes {
                     break 'read;
                 }
                 continue;
@@ -187,6 +188,8 @@ pub fn run(ctl: Arc<InputCtl>, tx: Sender<Evt>) {
                 if p.revents & libc::POLLIN == 0 {
                     continue;
                 }
+                // Moving a second mouse must not release a held button.
+                let others = devs.iter().enumerate().filter(|(n, _)| *n != i).fold(0, |bits, (_, dev)| bits | dev.buttons);
                 let d = &mut devs[i];
                 let Ok(n) = d.file.read(&mut buf) else { continue };
                 let mut key_change = false;
@@ -212,7 +215,7 @@ pub fn run(ctl: Arc<InputCtl>, tx: Sender<Evt>) {
                         }
                         EV_SYN => {
                             if d.dx != 0 || d.dy != 0 || key_change {
-                                buttons_all = (buttons_all & !0x1f) | d.buttons;
+                                buttons_all = others | d.buttons;
                                 let t_ns = sec as u64 * 1_000_000_000 + usec as u64 * 1000;
                                 if tx
                                     .send(Evt::Raw(RawMotion {
@@ -234,6 +237,11 @@ pub fn run(ctl: Arc<InputCtl>, tx: Sender<Evt>) {
                     }
                 }
             }
+        }
+        // Losing a device during a hold cancels selection. A synthetic
+        // release here would commit whichever sector was highlighted.
+        if buttons_all != 0 && tx.send(Evt::PointerReset).is_err() {
+            return;
         }
     }
 }

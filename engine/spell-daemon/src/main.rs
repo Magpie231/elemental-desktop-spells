@@ -18,6 +18,7 @@ use spell_daemon::input::{self, InputCtl, RawMotion};
 use spell_daemon::kinematics::Kinematics;
 use spell_daemon::sfx::Sfx;
 use spell_daemon::timeline::{self, Running, Step};
+use spell_daemon::wheel::Wheel;
 use spell_daemon::wind;
 use spell_daemon::world::World;
 use spell_daemon::{server, Evt};
@@ -194,10 +195,11 @@ struct Core {
     fire_id: u64,
     orbiting: bool,
     prev_buttons: u32,
+    wheel: Option<Wheel>,
     fire_burst: Option<FireBurst>,
     fire_bursts: u64,
     last_burst: Value,
-    /// Which spell the channelled stroke conjures: 01_fire or 02_wind_smoke.
+    /// The selected element, including the latched Confluence mode.
     /// They share the channelling state above; one is active at a time.
     element: u16,
     /// A replay of the other element switched it; put back when it has played out.
@@ -267,6 +269,56 @@ impl Core {
         }
     }
 
+    fn close_wheel(&mut self) {
+        if self.wheel.take().is_some() {
+            self.broadcast(&Msg::Control(json!({"cmd":"spell_wheel","center":null}).to_string()));
+            self.kin.rest();
+            self.recog.reset();
+        }
+    }
+
+    // Track a middle-button hold independently of stroke recognition.
+    // Choosing another element cancels a latched orbit via set_element.
+    // A neutral release leaves the current orbit alone.
+    fn wheel_input(&mut self, pressed: u32, output: u8, x: f32, y: f32) -> bool {
+        let middle = self.buttons & buttons::MMB != 0;
+        if !middle && self.wheel.is_none() {
+            return false;
+        }
+        if output != 0 || self.inhibited() || !x.is_finite() || !y.is_finite() {
+            self.close_wheel();
+            return true;
+        }
+        let (w, h) = self.world.hero_size_px();
+        let point = [x * 1280. / w.max(1.), y * 720. / h.max(1.)];
+        if pressed & buttons::MMB != 0 {
+            if self.fire.channeling() {
+                self.cancel_fire();
+            }
+            self.slash.reset();
+            self.recog.reset();
+            self.kin.rest();
+            let wheel = Wheel::open(point);
+            self.wheel = Some(wheel);
+            self.broadcast(&wheel.message(self.element));
+        } else if let Some(mut wheel) = self.wheel {
+            let changed = wheel.update(point);
+            if middle {
+                self.wheel = Some(wheel);
+                if changed {
+                    self.broadcast(&wheel.message(self.element));
+                }
+            } else {
+                self.close_wheel();
+                if let Some(id) = wheel.hover {
+                    self.element_restore = None;
+                    self.set_element(id);
+                }
+            }
+        }
+        true
+    }
+
     // ---- pointer -------------------------------------------------------
 
     fn on_raw(&mut self, m: RawMotion) {
@@ -301,6 +353,10 @@ impl Core {
         let prev = (self.fusion.x, self.fusion.y);
         let was_init = self.fusion.is_init();
         self.fusion.on_anchor(t, x, y);
+        if self.wheel.is_some() {
+            let (px, py) = self.world.to_hero_px(self.fusion.x, self.fusion.y);
+            self.wheel_input(0, self.world.output_at(self.fusion.x, self.fusion.y), px, py);
+        }
         // Without readable evdev devices the anchors are the only pointer
         // source: degraded to compositor rate, and buttons are unknown.
         if !self.evdev_seen && was_init {
@@ -316,6 +372,14 @@ impl Core {
         let d = self.kin.update(t_ns, dx * scale, dy * scale);
         let (x, y) = self.world.to_hero_px(gx, gy);
         let output = self.world.output_at(gx, gy);
+        let pressed = self.buttons & !self.prev_buttons;
+        self.prev_buttons = self.buttons;
+        if self.wheel_input(pressed, output, x, y) {
+            self.last_sample_ns = t_ns;
+            self.last_pos_px = (x, y);
+            self.moving = false;
+            return;
+        }
         let bare = forced.unwrap_or(false) || self.world.over_bare_desktop(gx, gy);
         let chord = self.args.chord != 0 && self.buttons & self.args.chord != 0 && self.buttons & buttons::LMB == 0;
         let mut flags = 0;
@@ -339,8 +403,7 @@ impl Core {
         let fire_eligible = allow_freehand && output == 0 && bare && self.buttons & !buttons::SIDE_FWD == 0;
         // In side-button mode, release is an intentional flourish. Keep
         // spontaneous velocity triggers for freehand strokes and replays.
-        let pressed = self.buttons & !self.prev_buttons;
-        self.prev_buttons = self.buttons;
+
         // Confluence latches on the rising edge of BTN_EXTRA. Only a new
         // right press can collapse it. Releasing the thumb leaves it orbiting.
         let fusion = fire_on && element == SPELL_CONFLUENCE;
@@ -826,6 +889,7 @@ impl Core {
         if was != now_inhibited {
             self.inhibit_changes += 1;
             if now_inhibited {
+                self.close_wheel();
                 self.cancel_cast();
                 self.cancel_fire();
                 self.recog.reset();
@@ -902,6 +966,7 @@ impl Core {
             "cast_active": self.cast.is_some(),
             "cooldown": self.recog.in_cooldown(now_ns() as f64 * 1e-9),
             "last_cast": self.last_cast,
+            "wheel": self.wheel.map(|w|json!({"hover":w.hover})),
             "orbiting": self.orbiting,
             "element": SPELL_DIRS[self.element as usize],
             "water": {
@@ -954,7 +1019,9 @@ impl Core {
                 if ok {
                     self.kin = Kinematics::new();
                     self.recog.reset();
+                    self.close_wheel();
                     self.buttons = 0;
+                    self.prev_buttons = 0;
                     self.cancel_fire();
                     let spell = v["spell"].as_str().and_then(spell_ipc::spell_from_name);
                     // A replay of the other element conjures that one, then hands back.
@@ -993,7 +1060,9 @@ impl Core {
                 }
                 self.send_to(id, &reply(true, "cancel_orbit"));
             }
+            "spell_wheel" => {} // display state originates only in this daemon
             "set_element" => {
+                self.close_wheel();
                 let e = v["element"].as_str().and_then(element_from);
                 if let Some(e) = e {
                     self.element_restore = None;
@@ -1003,7 +1072,9 @@ impl Core {
             }
             "inject_replay_stop" => {
                 // A trail still burning goes out by its own dwell.
+                self.close_wheel();
                 self.buttons = 0;
+                self.prev_buttons = 0;
                 self.replay = None;
                 self.kin = Kinematics::new();
                 self.recog.reset();
@@ -1068,6 +1139,16 @@ impl Core {
     fn handle(&mut self, e: Evt) -> bool {
         match e {
             Evt::Raw(m) => self.on_raw(m),
+            Evt::PointerReset => {
+                if self.replay.is_none() {
+                    self.close_wheel();
+                    self.buttons = 0;
+                    self.prev_buttons = 0;
+                    if self.fire.channeling() {
+                        self.cancel_fire();
+                    }
+                }
+            }
             Evt::Bridge(BridgeEvt::Cursor(x, y)) => self.on_anchor(x, y),
             Evt::Bridge(BridgeEvt::Windows(json)) => match self.world.update(&json) {
                 Ok(()) => {
@@ -1088,6 +1169,9 @@ impl Core {
                 let (i, w) = (self.inhibitor_msg(), self.windows_msg());
                 self.send_to(id, &i);
                 self.send_to(id, &w);
+                if let Some(wheel) = self.wheel {
+                    self.send_to(id, &wheel.message(self.element));
+                }
             }
             Evt::Client(id, Msg::Control(text)) => self.on_control(id, &text),
             Evt::Client(_, Msg::Pointer(p)) => self.on_replay_sample(p),
@@ -1206,6 +1290,7 @@ fn main() {
         fire_id: 0,
         orbiting: false,
         prev_buttons: 0,
+        wheel: None,
         fire_burst: None,
         fire_bursts: 0,
         last_burst: Value::Null,
