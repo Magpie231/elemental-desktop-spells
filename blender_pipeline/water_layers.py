@@ -34,6 +34,12 @@ class WaterLayers:
         curl = np.sin(7 * self.angle - 2 * t + 5 * self.r) + 0.5 * np.sin(
             13 * self.angle + 4 * t
         )
+        # The first splash originates below center. Keep the aperture with
+        # the source until the spray fans out. Suppress polar pinching.
+        radius = self.r
+        if self.splash:
+            radius = np.hypot(self.x, self.y - 0.44 * (1 - smooth(frame / 16)))
+            curl *= smooth(self.r / 0.62)
         density = cv2.remap(
             cloud,
             31.5 + 30 * self.x + 2 * curl,
@@ -43,11 +49,16 @@ class WaterLayers:
         )
         reach = 1.102 + 0.049 * curl
         if self.splash:
-            reach *= 0.36 + 0.64 * smooth(frame / 23)
+            reach *= 0.53 + 0.47 * smooth(frame / 20)
         mist = 0.128 * (1 - np.exp(-density * 23)) * (1 + 0.26 * curl)
-        return mist, self.guard * smooth((reach - self.r) / 0.30) * (
-            1 - smooth((frame - 34) / 30)
-        )
+        fade = self.guard * smooth((reach - radius) / 0.30) * (1 - smooth((frame - 34) / 30))
+        if self.splash:
+            mist *= smooth(frame / 10) * (1 - smooth((frame - 48) / 9))
+            # The collapsing sheet reaches the pool before the last ballistic
+            # drops land. Dissolve the lamella progressively from the base.
+            drain = smooth((frame - 45 + 2 * self.y + curl) / 9)
+            fade *= 1 - drain * smooth((self.y + 0.32) / 0.22)
+        return mist, fade
 
     def compose(self, p, frame):
         a, light, e = plate(p)

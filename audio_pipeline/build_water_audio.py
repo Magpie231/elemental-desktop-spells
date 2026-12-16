@@ -28,10 +28,10 @@ def arrange(role, source, foley, body):
     if role in ONSET or role == "accent_whoosh":
         hp = signal.butter(4, 360, fs=RATE, btype="highpass", output="sos")
         source = signal.sosfilt(hp, source)
-        source += 3.2 * signal.sosfilt(
-            signal.butter(2, 4100, fs=RATE, btype="highpass", output="sos"), source
-        )
         if role in ONSET:
+            source += 3.2 * signal.sosfilt(
+                signal.butter(2, 4100, fs=RATE, btype="highpass", output="sos"), source
+            )
             # Support a short slap with a longer spray of fine droplets.
             # Pad late takes to preserve the 2.5 ms pre-roll at the peak.
             peak = np.argmax(abs(source))
@@ -43,12 +43,18 @@ def arrange(role, source, foley, body):
             start = ONSET.index(role) * RATE // 2
             spray = spray[start : start + len(source)]
             source += 0.62 * source.std() * spray / spray.std()
-        if role == "accent_whoosh":
+        else:
+            # The sheet swells and recedes around the impact. Preserve a
+            # midrange rush beneath the brighter spray from the isolated jet.
             foley = signal.sosfilt(hp, foley)
+            rush = signal.sosfilt(
+                signal.butter(3, [310, 2300], fs=RATE, btype="bandpass", output="sos"), body
+            )
+            source += 0.84 * source.std() * rush[: len(source)] / rush.std()
     if role == "tail_decay":
         hp = signal.butter(4, 165, fs=RATE, btype="highpass", output="sos")
         source, foley = signal.sosfilt(hp, source), signal.sosfilt(hp, foley)
-    return shape(
+    take = shape(
         role,
         source,
         foley,
@@ -57,6 +63,11 @@ def arrange(role, source, foley, body):
         onset_seconds=0.42,
         cues={"accent_whoosh": 0, "tail_decay": round(0.55 * RATE)},
     )
+    if role == "accent_whoosh":
+        t = np.arange(len(take)) / RATE
+        width = np.where(t < 0.105, 0.066, 0.119)
+        take *= (0.18 + 0.82 * np.exp(-(((t - 0.105) / width) ** 2)))[:, None]
+    return take
 
 
 def main():

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "spell_id": "03_water_refraction",
-  "tier": "preview",
+  "tier": "hero",
   "seed": 4501,
   "color_space": "linear_rec709",
   "normal_y_convention": "opengl_y_up",
@@ -12,7 +12,7 @@
         "rows": 4,
         "cols": 4
       },
-      "tile_px": 128,
+      "tile_px": 256,
       "gutter_px": 4,
       "frame_count": 16,
       "native_fps": 30.0,
@@ -25,21 +25,21 @@
         "normal": "water_droplets_normal.ktx2"
       },
       "sha256": {
-        "water_droplets_rlt_a.ktx2": "2c941b0aa33b82e2636774aed4bd7a60fe76a01769ff014a865a79e392c985da",
-        "water_droplets_bbf_e.ktx2": "faf64a4adadf30440b6a3421e98c718228ddac7095eaea67f3ba9d1c9421dbbd",
-        "water_droplets_emissive_hdr.ktx2": "d5f82c548174172253f77ac5413eb7a93c47d32ba82c3c34cb45cf2f0cdf1792",
-        "water_droplets_mv.ktx2": "cb0f7c466788df4855d879127f1251677be7823ba9bb70b0bc09d37d9f6b00f3",
-        "water_droplets_normal.ktx2": "845c90bb6b596b6db432385f579d671c3f8bfec031931b93b8b422eaf4cb5dc9"
+        "water_droplets_rlt_a.ktx2": "e500d8eaf66cb542372630893132b092ead1098e8c0da473b6761672adcd26ae",
+        "water_droplets_bbf_e.ktx2": "88aa33113ae888fb17536baee9a80f9483eb58516384c8f6e33802f02d21f2a8",
+        "water_droplets_emissive_hdr.ktx2": "4d0d22567de07ed9ac8a74b1d30c2c048b6bab3330ac368bcebd336206b81960",
+        "water_droplets_mv.ktx2": "bdbaaaf94340023931015bdd00b5b2306ea905b4964d5eb2b976c9249a290166",
+        "water_droplets_normal.ktx2": "3167d9c90a05a1b1979c26ac139df02f5b6d715f8bf28e9ce368cde406351190"
       },
-      "hdr_peak_radiance": 7.47265625,
-      "mv_max_displacement_px": 13.565408706665039
+      "hdr_peak_radiance": 7.74609375,
+      "mv_max_displacement_px": 26.037185668945312
     },
     "water_stream": {
       "atlas_grid": {
         "rows": 8,
         "cols": 8
       },
-      "tile_px": 256,
+      "tile_px": 512,
       "gutter_px": 4,
       "frame_count": 64,
       "native_fps": 30.0,
@@ -52,21 +52,21 @@
         "normal": "water_stream_normal.ktx2"
       },
       "sha256": {
-        "water_stream_rlt_a.ktx2": "4e7147a523dd5d7dcde58a2ade0d4df6722c5b9abb8fbd0e76585ccea0e440c4",
-        "water_stream_bbf_e.ktx2": "ce6c183e258dc10038d75b962df16a74841cb1b534bad6ada86c2762f3ddd3d9",
-        "water_stream_emissive_hdr.ktx2": "341ab52b3871b0c8cf8f76699853123916a59ac0b78ccd6580b380d8d9bc5e2d",
-        "water_stream_mv.ktx2": "ccdf703822ed070ed1e493560731a85ad9c3ff8fa32f8aec07eb9c89d281c0bb",
-        "water_stream_normal.ktx2": "7170b02138cc1660f8ec947cd44123acf98c741474560fb4d0dd31a5d9315a38"
+        "water_stream_rlt_a.ktx2": "d617e15afb6b6605929b08e07ade22350b05a7595426858e71238b66d42aab9b",
+        "water_stream_bbf_e.ktx2": "88160da121fb7aa64dfef1cf4f1ee0e201edfb171abd37ed97999481b095bd3d",
+        "water_stream_emissive_hdr.ktx2": "d639fbc52c6852e0bea2b8f6edc5a7c5f6bf432b22a624acee9504bc8a181b3e",
+        "water_stream_mv.ktx2": "cb484b604c71bd2aefd490b503b2587267d48d50e565975075c812576d647a07",
+        "water_stream_normal.ktx2": "c08ea4c0651926cd46b2d7c7d59b895562d4d4e2a4bb48c4e38058ac155fbde2"
       },
-      "hdr_peak_radiance": 7.05078125,
-      "mv_max_displacement_px": 9.824477195739746
+      "hdr_peak_radiance": 7.26171875,
+      "mv_max_displacement_px": 17.67360496520996
     },
     "water_splash": {
       "atlas_grid": {
         "rows": 8,
         "cols": 8
       },
-      "tile_px": 256,
+      "tile_px": 512,
       "gutter_px": 4,
       "frame_count": 64,
       "native_fps": 30.0,
@@ -79,14 +79,14 @@
         "normal": "water_splash_normal.ktx2"
       },
       "sha256": {
-        "water_splash_rlt_a.ktx2": "7e1b116a396f8b4a6f86ff2f66928281996fc162d48a0ca74825e446aa677a8f",
-        "water_splash_bbf_e.ktx2": "6af3dcbd98040adab251ad11b123c8b18cffbd6cfaca9d932786daea1d03b07e",
-        "water_splash_emissive_hdr.ktx2": "f823c5d247a35c40ce6797f07cee0712e512bbf93a212ca8959796a107ec2031",
-        "water_splash_mv.ktx2": "a518696f3df009601fa3859e654fbc9868dfe17d7543457a60924f2522f75c86",
-        "water_splash_normal.ktx2": "93f2505b8b2d746771ec88136e2fadc3c2ea3d72206b9dcf9416c8800d7c56f7"
+        "water_splash_rlt_a.ktx2": "adee21eeed4b15c9771f6fae11da767306b196d774d5d24c2af1b1652c11cf4f",
+        "water_splash_bbf_e.ktx2": "931e4b2fddfb81026e21d26a8cd7eb9fb4fab6cf856208f8d816c2763870605d",
+        "water_splash_emissive_hdr.ktx2": "fbea1969258c8a3143ac060c8207cf7eb87e7b5593febc2f812f5089c4ab0976",
+        "water_splash_mv.ktx2": "839578de70d5dac7bbe4dd4a65f807cfd1e4aad1077029cdb047dbeee65bb192",
+        "water_splash_normal.ktx2": "04bd8f8fbeefc3c28acba0ec0cf27a65b2cc5b590f5572e0626de35390b652f6"
       },
       "hdr_peak_radiance": 8.5234375,
-      "mv_max_displacement_px": 11.202698707580566
+      "mv_max_displacement_px": 17.79808807373047
     }
   },
   "audio_manifest": "audio/audio_manifest.json",
@@ -96,16 +96,16 @@
   "pbr_sets": {
     "water_surface": {
       "resolution_px": [
-        512,
-        512
+        1024,
+        1024
       ],
       "files": {
         "ripple_normal": "water_ripple_normal.ktx2",
         "caustics": "water_caustics.ktx2"
       },
       "sha256": {
-        "water_ripple_normal.ktx2": "65430b870c5db82bbc956e71cc3a47220c53c7e55628b8b6df0341a7c66cc304",
-        "water_caustics.ktx2": "c3f9438b3a4857fb507b45a3d0e3f76b028187a5e32b7143b6d44e16bcdcb66f"
+        "water_ripple_normal.ktx2": "9fe27e1121922279b61728b762122bf62d3b1a081acd2266e6099b4319ad8f8c",
+        "water_caustics.ktx2": "4532649f1a162222b3213f55375bec6b9ec2579a82752603c3bbd419ca3f6317"
       }
     }
   }

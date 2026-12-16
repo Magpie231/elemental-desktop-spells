@@ -117,6 +117,12 @@ class Aeromancy(unittest.TestCase):
 
 
 class Hydromancy(unittest.TestCase):
+    def test_abrupt_pool_cutoff(self):
+        from verify_assets import check_splash_decay
+
+        with self.assertRaisesRegex(ValueError, "Abrupt splash"):
+            check_splash_decay([80.0] * 45 + [10.0] * 12 + [0.0] * 7)
+
     def test_frozen_and_inverted_normals(self):
         rng = np.random.default_rng(4501)
         xy = rng.uniform(-0.6, 0.6, (4, 32, 32, 2))

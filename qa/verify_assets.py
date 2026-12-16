@@ -264,6 +264,81 @@ def check_droplets(alpha):
         check(cv2.connectedComponents((a > 0.5).astype("u1"))[0] == 2, "Detached droplet")
 
 
+def refraction_study(out, name, xy, alpha, hdr, light):
+    """Refract a calibrated grid using decoded texels, independent of the runtime."""
+    size = 768
+
+    def sample(data):
+        return cv2.resize(data.astype("f"), (size, size), interpolation=cv2.INTER_LINEAR)
+
+    y, x = np.indices((size, size), dtype="f")
+    u, v = (x + 0.5) / size, (y + 0.5) / size
+    field = np.zeros((size, size, 3), "f")
+    field[:] = (0.018, 0.041, 0.082)
+    field += (1 - v[..., None]) * np.array([0.04, 0.065, 0.11], "f")
+    grid = np.minimum(abs((u * 12) % 1 - 0.5), abs((v * 12) % 1 - 0.5))
+    field += np.clip((0.05 - grid) * 22, 0, 1)[..., None] * np.array([0.10, 0.19, 0.26], "f")
+    field[abs(np.hypot(u - 0.5, v - 0.5) - 0.26) < 0.008] = (0.92, 0.45, 0.15)
+    field[abs(u - 0.5) < 0.004] = (0.83, 0.82, 0.69)
+    field[abs(v - 0.5) < 0.004] = (0.83, 0.82, 0.69)
+    samples = [3, 10] if name == "water_droplets" else [16, 32]
+    panels = [field]
+    for i in samples:
+        nx, ny = sample(xy[i]).transpose(2, 0, 1)
+        z = np.sqrt(np.maximum(0, 1 - nx**2 - ny**2))
+        eta = 1 / 1.333
+        k = eta * z - np.sqrt(1 - eta**2 * (1 - z * z))
+        offset = 0.16 * size * k / (eta - k * z)
+        bent = cv2.remap(
+            field,
+            x + offset * nx,
+            y - offset * ny,
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REFLECT,
+        )
+        a = sample(alpha[i])[..., None]
+        transmitted = field * (1 - a) + bent * a * np.array([0.72, 0.94, 0.98], "f")
+        reflected = (
+            0.12 * sample(light[i].sum(axis=-1))[..., None] * np.array([0.33, 0.74, 0.91], "f")
+        )
+        panels.append(transmitted + reflected + 0.38 * sample(hdr[i]))
+    sheet(
+        out,
+        name + "_refraction",
+        [p.clip(0, 1) ** (1 / 2.2) for p in panels],
+        3,
+        384,
+        ["Reference grid", *[f"Decoded refraction   /   Frame {i + 1:02}" for i in samples]],
+    )
+
+
+def check_splash_decay(levels):
+    peak = max(levels)
+    check(peak > 1 and levels[-1] < 0.01 * peak, "Empty or incomplete splash")
+    # Only a few airborne beads should remain in the last eight frames.
+    # Dropping the pooled sheet in one frame causes a visible jump here.
+    step = np.max(np.abs(np.diff(levels[-9:]))) / peak
+    check(step < 0.04, "Abrupt splash cutoff")
+    print(f"Last eight splash transitions, largest step {step:.2%} of peak")
+
+
+def verify_picture(path):
+    movie = cv2.VideoCapture(str(path))
+    levels = []
+    try:
+        check(movie.isOpened() and movie.get(cv2.CAP_PROP_FPS) == 30, "Splash movie timing")
+        while True:
+            ok, frame = movie.read()
+            if not ok:
+                break
+            check(frame.shape == (384, 384, 3), "Splash movie dimensions")
+            levels.append(frame.mean())
+    finally:
+        movie.release()
+    check(len(levels) == 64, "Splash movie frame count")
+    check_splash_decay(levels)
+
+
 def verify_water_book(out, name, alpha, light, hdr, normal, n):
     lo, hi = {
         "water_splash": (6.5, 9.5),
@@ -277,6 +352,7 @@ def verify_water_book(out, name, alpha, light, hdr, normal, n):
     )
     xy = normal * 2 - 1
     check_water_normals(xy, alpha, light)
+    refraction_study(out, name, xy, alpha, hdr, light)
     back, front = light[alpha > 0.32, 4:6].mean(axis=0, dtype=np.float64)
     print(name, "back/front", round(back, 4), round(front, 4))
     check(front > back, "Reversed water lights")
@@ -502,6 +578,7 @@ def main():
     noise_spectrum(decode(verified(noise, doc["common_sha256"][noise.name]), 0, 256))
     factor = 2 if doc["tier"] == "hero" else 1
     if doc["spell_id"] == "03_water_refraction":
+        verify_picture(out / "water_splash_preview.mp4")
         for name, n in [
             ("water_droplets", 4),
             ("water_stream", 8),
