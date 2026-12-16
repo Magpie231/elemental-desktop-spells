@@ -146,6 +146,74 @@ void playback() {
         p.step({}, false, false);
     blank();
 }
+void optics() {
+    float t[16]{}, hi[16]{}, lo[16]{}, r[17]{}, g[17]{}, b[17]{};
+    for (int i = 0; i < 16; i++) {
+        t[i] = .08f * i;
+        hi[i] = t[i] * 1.2f;
+        lo[i] = t[i] * .76f;
+    }
+    for (Optics* layer : {gale_scatter, tide_surface, rift_emission}) {
+        layer(t, hi, lo, r, g, b, 16);
+        near(r[16] + g[16] + b[16], 0);
+        near(r[0] + g[0] + b[0], 0);
+        for (int i = 1; i < 16; i++) {
+            float x = t[i], a = hi[i] - lo[i];
+            if (layer == gale_scatter) {
+                float k = std::clamp(.38f - a * 3.4f, 0.f, 1.f), c = hi[i] + lo[i] - 2 * x;
+                near(r[i], .065f * x * x + .61f * x * k + .52f * x * c * c);
+            } else if (layer == tide_surface) {
+                float d = std::min(x, 1.f);
+                float slope = 24 * a * a / (1 + 24 * a * a);
+                float spec = powf(std::max(0.f, 1 - 15 * (a + .16f) * (a + .16f)), 8);
+                near(b[i], .56f * d * d + 1.4f * d * slope + 7.5f * d * slope * (powf(slope, 4) + spec));
+            } else
+                near(g[i], .009f * (x * x + a * a) + .13f * powf(x, 4) + .009f * powf(x, 8));
+        }
+    }
+    orb_layers(t, hi, r, g, b, 16);
+    for (int i = 0; i < 16; i++) {
+        float h = 1 - t[i] + .068f * hi[i], z = sqrtf(std::max(0.f, h));
+        near(r[i], z * (.32f + .38f * hi[i] * hi[i]));
+        near(g[i], z / (1 + 55 * powf(hi[i] + .38f * z, 2)));
+        near(b[i], 1 / (1 + 74 * 74 * h * h) + .32f / (1 + 22 * h * h));
+    }
+    Composite light[] = {{{0, 0, 0}, 0}, {{1, 2, 32}, .7f}};
+    uint16_t half[9]{};
+    scene_half(light, half, 2, 12.f, 2.f);
+    assert(half[0] == 0 && half[3] == 0 && half[4] == 0x4000 && half[5] > 0x4000 && half[6] > half[5] &&
+           half[6] < 0x4a00 && half[7] == 0x3c00 && half[8] == 0);
+}
+void elements() {
+    Pyre p(320, 320, 4301);
+    for (auto mode : {Spell::Rift, Spell::Water, Spell::Wind, Spell::Confluence}) {
+        p.select(mode, 4301);
+        int length = mode == Spell::Confluence ? 480 : 270;
+        for (int i = 0; i < length; i++) {
+            p.demo(i);
+            if (i == 115 || (mode == Spell::Confluence && i == 191)) {
+                const auto* pixels = p.render(true);
+                int bright = 0;
+                for (int k = 3; k < 320 * 180 * 4; k += 4)
+                    bright += pixels[k] > 110;
+                assert(bright > 200);
+                std::vector<uint16_t> hdr(320 * 180 * 4);
+                p.render(true, hdr.data());
+                assert(*std::max_element(hdr.begin(), hdr.end()) > 0x3c00);
+            }
+        }
+        auto pixels = p.render(true);
+        assert(std::all_of(pixels, pixels + 320 * 180 * 4, [](auto x) { return x == 0; }));
+    }
+    p.select(Spell::Confluence, 4312);
+    for (int i = 0; i < 1050; i++)
+        p.step({640, 360}, false, false);
+    assert(p.collapseAge() == -1);
+    p.step({640, 360}, false, true);
+    assert(p.collapseAge() == 0);
+    p.step({640, 360}, false, true);
+    assert(p.collapseAge() == 1);
+}
 } // namespace
 int main() {
     injection();
@@ -154,5 +222,7 @@ int main() {
     embers();
     resolve();
     playback();
-    std::puts("All six assembly kernels, palette, replay and alpha checks passed.");
+    optics();
+    elements();
+    std::puts("All eleven assembly kernels, palette, replay and alpha checks passed.");
 }

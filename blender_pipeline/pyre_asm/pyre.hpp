@@ -29,7 +29,12 @@ struct Composite {
     float opacity;
 };
 static_assert(sizeof(Composite) == 16);
+enum class Spell { Rift, Fire, Wind, Water, Confluence };
 extern "C" {
+void orb_layers(const float*, const float*, float*, float*, float*, int);
+void scene_half(const Composite*, uint16_t*, int, float, float);
+using Optics = void(const float*, const float*, const float*, float*, float*, float*, int);
+Optics tide_surface, gale_scatter, rift_emission;
 void pyre_resolve(const Composite*, uint8_t*, int);
 void pyre_inject(Cell*, int, const Cell*, float, float, float, float);
 void pyre_pressure(const float*, const float*, float*, int);
@@ -42,6 +47,7 @@ struct Spark {
     float life, radius, weight, coupling, phase;
     int age;
     std::array<Vec, 6> tail;
+    int tint = 0;
 };
 struct Layer {
     int w, h;
@@ -53,11 +59,35 @@ struct Ignition {
     Vec pos;
     int age;
     float spin;
+    Vec axis{1, 0};
+};
+struct Orb {
+    Vec p{};
+    float radius = 0;
+    int history = 0;
+    std::array<Vec, 38> wake{};
+};
+struct Orbit {
+    Vec center{}, velocity{};
+    int age = 0, collapse = -1;
+    bool pending = false;
+    float angle = 0;
+    std::array<Orb, 4> body{};
 };
 class Pyre {
+    Orbit orbit;
+    void orbitStep(Vec p, bool collapse);
+    void drawOrbit();
+    void globe(const Orb&, int tint);
     int w, h, W, H, tick = 0;
     float scale, zoom;
     uint32_t seed;
+    Spell mode = Spell::Fire;
+    Vec heading{1, 0};
+    void channel(Vec p, Vec motion);
+    void strike(Ignition s);
+    void ornament(Ignition s);
+    void mote(const Spark& s);
     bool drawing = false;
     Vec previous{};
     std::vector<Cell> a, b, wind;
@@ -80,6 +110,14 @@ class Pyre {
     // Input positions use a 1280 x 720 reference canvas, top left origin.
     Pyre(int gridWidth, int width, uint32_t seed);
     void reset(uint32_t seed);
+    Spell spell() const { return mode; }
+    void select(Spell value, uint32_t s) {
+        mode = value;
+        reset(s);
+    }
+    void demo(int frame);
     void step(Vec pointer, bool held, bool ignite);
-    const uint8_t* render(bool transparent = false);
+    const uint8_t* render(bool transparent = false, uint16_t* hdr = nullptr, float peak = 12.5f,
+                          float white = 2.5375f);
+    int collapseAge() const { return orbit.collapse; }
 };

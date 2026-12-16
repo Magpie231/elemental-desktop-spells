@@ -1,4 +1,26 @@
-# Pyre · Spell 01
+# Elemental assembly renderer
+
+The original Pyre directory now hosts the default renderer for the entire
+release. [The player guide](../../README.md) covers the five modes and
+[the roadmap](../../docs/ROADMAP.md) tracks their interactions.
+
+* [flame.S](flame.S) supplies the six original combustion, transport,
+  projection, cinder, radiance and display kernels.
+* [elements.S](elements.S) adds a directional optical response for wind,
+  slope-dependent water highlights and a nonlinear rift discharge.
+* [confluence.S](confluence.S) shades sphere chords, filaments and luminous
+  rims with AVX2, then supplies the common half-float scRGB conversion.
+* [bridge.cpp](bridge.cpp) exposes a single-owner C ABI for the Wayland client.
+  The renderer is CPU-based. Vulkan presents the HDR output.
+
+`--spell fire|water|wind|konsole|confluence` selects the initial mode.
+Confluence’s interactive orbit waits indefinitely for a right press.
+Its 480-frame offline take triggers collapse at frame 158, with impact
+20 ticks later. Other takes are 270 frames long. Use `--frame N` to
+sample the same seeded trajectory. `make test` covers all eleven kernels,
+the three-body latch, color checks, deterministic reset and idle alpha.
+
+## Pyre · Spell 01
 
 [4K motion study](../../qa/01_fire/pyre_asm/pyre.mp4) · [Flame Trail](../../qa/01_fire/pyre_asm/trail.png) · [Ignition Burst](../../qa/01_fire/pyre_asm/ignition.png)
 
@@ -72,8 +94,7 @@ trails, seal geometry, smoke lighting and multiscale bloom. [main.cpp](main.cpp)
 handles playback and export. A host can call `Pyre::step` with a position in
 1280×720 reference coordinates, a held flag and a one-step ignition flag.
 `render(true)` returns a buffer owned by Pyre, valid until the next render
-or destruction. The standalone player leaves the KWin effect, runtime assets
-and shaders unchanged. It does not model desktop window collisions or HDR
+or destruction. The standalone player leaves the KWin effect and existing shaders unchanged. It does not model desktop window collisions or HDR
 display output.
 
 `make test` compares the assembly kernels with scalar calculations, checks

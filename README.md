@@ -1,26 +1,100 @@
 # Elemental Desktop Spells
 
-Realtime AAA elemental desktop spells conjured via mouse movements and gestures on **KDE Plasma 6 Wayland**, combining film/game-studio offline asset authoring (headless Blender Cycles HIP / Mantaflow / OpenVDB / Geometry Nodes) with a 4K/120Hz HDR Wayland layer-shell overlay, physical 2.5D fluid advection, screen-space refraction/reflections, dynamic window-edge lighting, velocity-mapped PipeWire SFX, and an isolated KWin 6 window-summon compositor effect.
+Draw a burning trail, throw a crown of water, shear a ribbon of mist, summon
+Konsole through an arcane rift or fuse three orbiting elements into one core.
 
-## Target Hardware & Platform
+**Assembly is the project standard for VFX.** In a side-by-side review the
+project owner preferred Pyre's rolling flame, suspended embers and cooling
+smoke over every earlier fire treatment. That visual result set the direction
+for all four elemental spells and the Konsole summon. The decision is about
+the rendered work. Performance still needs measurement for each effect and CPU.
 
-- **OS / Compositor:** Debian (`forky/sid`), KDE Plasma 6.7+ (Wayland), KWin 6, Konsole, PipeWire
-- **GPU / CPU:** AMD Radeon RX 7900 XT (20GB VRAM, RDNA3, Vulkan compute + ROCm/HIP Cycles) + AMD Ryzen 7 9800X3D
-- **Primary Hero Display:** `DP-1` 43" 4K (`3840x2160` @ 120Hz HDR)
-- **Side Monitors:** `DP-2` (`1920x1080` landscape), `HDMI-A-1` (`1080x1920` portrait) — lightweight/no heavy hero compute passes
+[Download the Linux AppImage](https://github.com/Magpie231/elemental-desktop-spells/releases/latest) ·
+[Watch the five spells](https://github.com/Magpie231/elemental-desktop-spells/releases/download/v0.2.0/Elemental-Showcase.mp4) ·
+[Roadmap](docs/ROADMAP.md)
 
-## Architecture (Path C — Hybrid Overlay + Lean KWin 6 Hook)
+![Three summoned elements before fusion](qa/assembly/confluence.png)
 
-1. **`spell-daemon` (`engine/`)** — 1000Hz+ raw pointer ingestion, automatic Fullscreen 3D/Game Inhibitor (0% CPU/GPU overhead when gaming), hybrid discrete-rune (`$P`/Dollar-Q) + continuous-channeling kinematics engine, KWin window-rect streaming, and low-latency PipeWire 4-stem SFX mixer.
-2. **`spell-overlay` (`engine/`, `shaders/`)** — Click-through 4K/120Hz HDR `zwlr_layer_shell_v1` Vulkan/WGPU overlay running half-res 2.5D Navier-Stokes fluid compute with KWin window-rect solid colliders, 6-way directional lightmap flipbooks with optical-flow 120Hz blending, GPU compute particles, desktop-framebuffer refraction/reflections, 3-layer analytical HDR bloom, and blue-noise OLED dithering.
-3. **`kwin-summon-effect` (`kwin_effect/`)** — Isolated KWin 6 C++ compositor effect triggered over D-Bus (`SummonWindow`) that applies a ~0.8s vertex-displacement + glowing rift-burn + 1-bounce specular-rim shader to newly summoned windows, then releases them to normal compositing.
+## Try the player
 
-## Multi-Agent Workflow & Directory Ownership
+On x86-64 Linux use a CPU supporting x86-64-v3 (AVX2, FMA and F16C), a
+modern desktop with glibc 2.39 or newer and standard SDL2 platform libraries.
+The AppImage includes SDL2 and the OpenMP and C++ runtimes. Make it executable
+and open it from your download directory.
+
+```sh
+chmod +x Elemental-Desktop-Spells-x86_64.AppImage
+./Elemental-Desktop-Spells-x86_64.AppImage
+```
+
+| Key | Cast | What to try |
+| --- | --- | --- |
+| 1 | Pyre | Sweep a flame trail and release for the ignition burst. |
+| 2 | Tide | Throw a water crown with ballistic spray and expanding ripples. |
+| 3 | Gale | Turn a curling silver wake into a jade wind slash. |
+| 4 | Arcane Rift | Trace a vertical eight and release to preview the opening. |
+| 5 | Confluence | Move the pointer as fire, water and wind enter orbit. Right click to fuse them. |
+
+For 1–4 use either thumb button inside the window. Space restarts the selected
+cast and Esc exits. The windowed player is a silent SDR preview. It never
+launches a terminal or monitors global input. The clips have mixed audio.
+For systems without FUSE, pass `--appimage-extract-and-run` first.
+
+## Cast on the desktop
+
+The live overlay targets KDE Plasma 6 Wayland, KWin scripting and layer shell,
+with readable mouse events and ALSA/PipeWire for sound. Install Konsole for
+the summon. The original binary KWin window-deformation plugin is optional
+and stays external because it depends on the installed KWin ABI.
+
+```sh
+./Elemental-Desktop-Spells-x86_64.AppImage --desktop --element confluence
+```
+
+* Tap **Side Forward** to start Confluence. Release it and move the pointer.
+  Fire enters first, then water, then wind. **Right click** to collapse
+  the orbit. The effect remains click-through, so the underlying application
+  can also open its context menu. A second forward press after fusion starts
+  a fresh orbit.
+* For fire, water and wind, hold **Side Forward**, move and release.
+  A fast directional stroke also triggers the wind slash.
+* Hold **Side Back** and draw a vertical eight to summon a real Konsole
+  window. Pass `--no-spawn` to preview the effect alone.
+* The default display is DP-1. Set `--hero NAME` to change it.
+  Stop with Ctrl+C. Avoid running a second copy of the daemon.
+
+Use another terminal to switch spells or cancel an orbit.
+
+```sh
+./Elemental-Desktop-Spells-x86_64.AppImage --ctl element water
+./Elemental-Desktop-Spells-x86_64.AppImage --ctl element wind
+./Elemental-Desktop-Spells-x86_64.AppImage --ctl element fire
+./Elemental-Desktop-Spells-x86_64.AppImage --ctl element confluence
+./Elemental-Desktop-Spells-x86_64.AppImage --ctl cancel
+./Elemental-Desktop-Spells-x86_64.AppImage --ctl status --json
+```
+
+The overlay runs a 60 Hz simulation at 1280×720 and scales to the selected
+output. It chooses a Vulkan FP16 scRGB surface when available. Set
+`SPELL_HDR=off` for premultiplied SDR via Wayland shared memory. The assembly
+version shades liquid, smoke and sparks internally. It does not sample the
+desktop for refraction or simulate collisions with window borders. The
+archived Vulkan rift remains available from a full checkout via `--legacy`.
+
+## Build and verify
+
+See [the assembly source guide](blender_pipeline/pyre_asm/README.md),
+[engine dependencies](engine/README.md) and [release checks](qa/assembly/README.md).
+From a checkout with the audio files materialized by Git LFS, run
+`packaging/build.sh` on Debian x86-64. The AppImage and its SHA-256 file
+appear under `build/`.
+
+## Project directories
 
 | Directory | Owner | Responsibility |
 | :--- | :--- | :--- |
 | `docs/PRODUCTION_BIBLE.md`, `dispatch/STATUS.md`, `spells/*/SPEC.md`, `spells/*/*_PROMPT.md` | **Gemini Neon (Lead)** | Global contracts, IPC/asset schemas, Ban List, sprint dispatch |
-| `blender_pipeline/`, `audio_pipeline/`, `assets/`, `qa/`, `spells/*/QA_REPORT.md` | **Astra 6.3 (Tech-Art & QA)** | Headless `bpy` + Cycles HIP/OpenVDB/Mantaflow bakes, KTX2 BC6H/BC7/BC5 packing, 48kHz/24-bit modular WAV stems, automated asset gate & video/audio look-dev QA |
+| `blender_pipeline/`, `audio_pipeline/`, `assets/`, `qa/`, `spells/*/QA_REPORT.md` | **Astra 6.3 (Tech-Art & QA)** | Assembly VFX, release QA and headless `bpy` + Cycles HIP/OpenVDB/Mantaflow bakes, KTX2 BC6H/BC7/BC5 packing, 48kHz/24-bit modular WAV stems, automated asset gate & video/audio look-dev QA |
 | `engine/`, `shaders/`, `kwin_effect/`, `tools/` | **Fable 5.2 (Engine & Shaders)** | `spell-daemon`, `spell-overlay`, fluid/particle/flipbook/bloom shaders, KWin 6 summon hook, PipeWire SFX runtime, `replay_gesture.sh` QA capture harness |
 
 ## Core Documents

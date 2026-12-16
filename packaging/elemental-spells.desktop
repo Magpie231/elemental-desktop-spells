@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Elemental Desktop Spells
+Comment=Cast elemental spells and open the Arcane Rift
+Type=Application
+Exec=AppRun
+Icon=elemental-spells
+Categories=Graphics;
+Terminal=false
+Actions=Desktop;
+
+[Desktop Action Desktop]
+Name=Start desktop spells
+Exec=AppRun --desktop

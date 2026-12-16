@@ -7,6 +7,7 @@ fn main() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders");
     println!("cargo:rerun-if-changed={}", dir.display());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    assembly(&out);
     let compiler = shaderc::Compiler::new().expect("shaderc");
     let mut opts = shaderc::CompileOptions::new().expect("shaderc options");
     opts.set_target_env(shaderc::TargetEnv::Vulkan, shaderc::EnvVersion::Vulkan1_3 as u32);
@@ -16,7 +17,10 @@ fn main() {
     opts.set_include_callback(move |name, _, _, _| {
         let p = inc.join(name);
         let content = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        Ok(shaderc::ResolvedInclude { resolved_name: p.display().to_string(), content })
+        Ok(shaderc::ResolvedInclude {
+            resolved_name: p.display().to_string(),
+            content,
+        })
     });
     let mut table = String::from("pub static SHADERS: &[(&str, &[u8])] = &[\n");
     let mut entries: Vec<_> = std::fs::read_dir(&dir).expect("shaders dir").flatten().map(|e| e.path()).collect();
@@ -44,4 +48,36 @@ fn main() {
     }
     table.push_str("];\n");
     std::fs::write(out.join("shaders.rs"), table).unwrap();
+}
+fn assembly(out: &Path) {
+    use std::process::Command;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../blender_pipeline/pyre_asm");
+    let mut archive = Command::new("ar");
+    archive.arg("crs").arg(out.join("libelemental.a"));
+    println!("cargo:rerun-if-changed={}", source.join("pyre.hpp").display());
+    for file in [
+        "bridge.cpp",
+        "pyre.cpp",
+        "elements.cpp",
+        "confluence.cpp",
+        "confluence.S",
+        "flame.S",
+        "elements.S",
+    ] {
+        let input = source.join(file);
+        let object = out.join(format!("{file}.o"));
+        println!("cargo:rerun-if-changed={}", input.display());
+        let mut compiler = Command::new("g++");
+        compiler.args(["-O3", "-std=c++20", "-ffast-math", "-fopenmp", "-fPIC"]);
+        if file == "pyre.cpp" {
+            compiler.arg("-march=x86-64-v3");
+        }
+        assert!(compiler.arg("-c").arg(input).arg("-o").arg(&object).status().unwrap().success());
+        archive.arg(object);
+    }
+    assert!(archive.status().unwrap().success());
+    println!("cargo:rustc-link-search=native={}", out.display());
+    for lib in ["static=elemental", "stdc++", "gomp"] {
+        println!("cargo:rustc-link-lib={lib}");
+    }
 }

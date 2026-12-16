@@ -98,8 +98,10 @@ Pyre::Pyre(int gridWidth, int width, uint32_t s)
 }
 void Pyre::reset(uint32_t s) {
     tick = 0;
+    orbit = {};
     seed = s;
     drawing = false;
+    heading = {1, 0};
     sparks.clear();
     bursts.clear();
     std::fill(a.begin(), a.end(), Cell{});
@@ -120,6 +122,15 @@ void Pyre::advance() {
                 Vec fine = curl(2 * u - tick, 2 * v + 8 * tick).v;
                 wind[i].v = eddy * .62f + fine * .32f;
             }
+            if (mode != Spell::Fire)
+                for (int x = 1; x < w - 1; x++) {
+                    auto& air = wind[y * w + x].v;
+                    air = air * (mode == Spell::Wind ? .45f : .68f);
+                    if (mode == Spell::Water)
+                        air.y += .66f;
+                    if (mode == Spell::Wind)
+                        air = air + heading * .25f;
+                }
             pyre_advect(a.data(), b.data() + w * y, wind.data() + w * y, w, h, y, scale);
         }
 // Pressure projection reduces artificial compression at the flame front.
@@ -252,14 +263,26 @@ void Pyre::step(Vec p, bool held, bool ignite) {
     p.x = std::clamp(p.x, 0.f, 1280.f);
     p.y = std::clamp(p.y, 0.f, 720.f);
     advance();
-    if (held)
-        emit(p, drawing ? p - previous : Vec{});
+    if (mode == Spell::Confluence)
+        orbitStep(p, ignite);
+    else if (held) {
+        Vec v = drawing ? p - previous : Vec{};
+        if (v.length() > 1)
+            heading = v * (1 / v.length());
+        if (mode == Spell::Fire)
+            emit(p, v);
+        else
+            channel(p, v);
+    }
     drawing = held;
     previous = p;
-    if (ignite)
-        bursts.push_back({p, 0, tau * random()});
+    if (ignite && mode != Spell::Confluence)
+        bursts.push_back({p, 0, tau * random(), heading});
     for (auto& b : bursts)
-        erupt(b);
+        if (mode == Spell::Fire)
+            erupt(b);
+        else
+            strike(b);
     for (Spark& s : sparks) {
         std::move_backward(s.tail.begin(), s.tail.end() - 1, s.tail.end());
         s.tail[0] = s.body.pos;
@@ -272,7 +295,8 @@ void Pyre::step(Vec p, bool held, bool ignite) {
     for (auto& b : bursts)
         ++b.age;
     std::erase_if(sparks, [](const Spark& s) { return s.age >= s.life; });
-    std::erase_if(bursts, [](const Ignition& b) { return b.age >= 72; });
+    std::erase_if(bursts,
+                  [this](const Ignition& b) { return b.age >= (mode == Spell::Rift ? 98 : 72); });
 }
 
 RGB Layer::at(float x, float y) const {
@@ -383,7 +407,7 @@ void Pyre::bloom() {
             }
     }
 }
-const uint8_t* Pyre::render(bool transparent) {
+const uint8_t* Pyre::render(bool transparent, uint16_t* hdr, float peak, float white) {
 // Bring sub-grid detail along with the rolling front. Distort sampling
 // coordinates first so hot emission and soot share the same silhouette.
 #pragma omp parallel for
@@ -406,18 +430,99 @@ const uint8_t* Pyre::render(bool transparent) {
             float coarse = sampleCurl(u * .75f + tick, v * .68f + tick * 3).heat;
             grain += .14f * coarse;
             float e = interp(&Cell::heat), s = interp(&Cell::soot);
+            if (mode == Spell::Wind)
+                grain *= .27f;
+            if (mode == Spell::Water) {
+                grain *= .31f;
+                if (!bursts.empty()) {
+                    Vec d = Vec{u, v} - bursts.back().pos;
+                    float k = ease((113 - d.y - .00038f * d.x * d.x) / 56);
+                    e *= k;
+                    s *= k;
+                }
+            }
+            if (mode == Spell::Rift && !bursts.empty()) {
+                auto& tear = bursts.back();
+                float t = tear.age;
+                Vec d = Vec{u, v} - tear.pos;
+                float aperture = 117 * ease(t / 16) * ease((86 - t) / 33) * sat(1 - d.y * d.y / 47000);
+                float k = ease((fabsf(d.x) - aperture + 20) / 28);
+                e *= k;
+                s *= k;
+            }
             heat[i] = std::clamp(e * (.83f + grain) + .195f * grain * sat(e * 4), 0.f, 2.8f);
             soot[i] = std::max(0.f, s * (1 + grain));
         }
-        pyre_radiance(heat.data() + y * W, red.data() + y * W, green.data() + y * W, blue.data() + y * W,
-                      W);
+    }
+    // All rows must be available before the optical kernels read neighbouring rows.
+#pragma omp parallel for
+    for (int y = 0; y < H; y++) {
+        if (mode == Spell::Confluence) {
+            for (int x = 0; x < W; x++) {
+                int i = y * W + x;
+                float e = heat[i] * heat[i], t = soot[i];
+                if (e < 1e-8f) {
+                    red[i] = green[i] = blue[i] = 0;
+                    continue;
+                }
+                RGB c{.16f, .34f, 1.2f};
+                if (orbit.collapse < 19) {
+                    c = {};
+                    float total = 1e-20f;
+                    for (int k = 0; k < 3; k++) {
+                        auto& q = orbit.body[k];
+                        if (q.radius <= 0)
+                            continue;
+                        Vec d = Vec{x / zoom, y / zoom} - q.p;
+                        float r = 1 / (d.x * d.x + d.y * d.y + 4900);
+                        float weight = r * r * r;
+                        total += weight;
+                        RGB tone = k == 0   ? RGB{2.8f, .34f, .016f}
+                                   : k == 1 ? RGB{.024f, .42f, 1.7f}
+                                            : RGB{.16f, .95f, .68f};
+                        c = c + tone * weight;
+                    }
+                    c = c * (1 / total);
+                } else {
+                    Vec d = Vec{x / zoom, y / zoom} - orbit.center;
+                    float angle =
+                        atan2f(d.y, d.x) * 3 + orbit.angle * .7f + .008f * d.length() + .65f * t;
+                    c = {.34f + .33f * cosf(angle), .17f + .16f * cosf(angle + 2.09f),
+                         .57f + .54f * cosf(angle + 4.18f)};
+                    e *= .76f;
+                }
+                red[i] = c.r * e;
+                green[i] = c.g * e;
+                blue[i] = c.b * e;
+            }
+        } else if (mode == Spell::Fire)
+            pyre_radiance(heat.data() + y * W, red.data() + y * W, green.data() + y * W,
+                          blue.data() + y * W, W);
+        else {
+            auto optics = mode == Spell::Wind    ? gale_scatter
+                          : mode == Spell::Water ? tide_surface
+                                                 : rift_emission;
+            float* src = mode == Spell::Wind ? soot.data() : heat.data();
+            int k = y * W, d = std::max(1, int(zoom * 1.7f));
+            optics(src + k, src + std::max(0, y - d) * W, src + std::min(H - 1, y + d) * W,
+                   red.data() + k, green.data() + k, blue.data() + k, W);
+        }
         for (int i = y * W; i < (y + 1) * W; i++) {
             pyramid[0].pixels[i] = {red[i], green[i], blue[i]};
         }
     }
+    if (mode == Spell::Confluence)
+        drawOrbit();
     for (const auto& s : bursts)
-        sigil(s);
+        if (mode == Spell::Fire)
+            sigil(s);
+        else
+            ornament(s);
     for (const Spark& s : sparks) {
+        if (mode != Spell::Fire) {
+            mote(s);
+            continue;
+        }
         float f = s.age / s.life;
         float glow = (.75f + .25f * sinf(s.phase + .41f * s.age)) * ease(1 - f);
         float intensity = .35f + .85f * s.radius;
@@ -452,12 +557,29 @@ const uint8_t* Pyre::render(bool transparent) {
                             RGB{.17f * scatter.r, .056f * scatter.g, .014f * scatter.b};
                 float u = (x - W * .5f) / W, v = (y - H * .5f) / H;
                 RGB night = RGB{.007f, .010f, .022f} * sat(1.09f - 2.3f * (u * u + v * v));
+                if (mode == Spell::Confluence) {
+                    smoke = RGB{.053f, .056f, .124f} * shade + scatter * .09f;
+                    bloom = {bloom.r * 1.08f, bloom.g * 1.52f, bloom.b * 1.6f};
+                } else if (mode == Spell::Rift) {
+                    smoke = RGB{.067f, .014f, .17f} * shade + scatter * .13f;
+                    bloom = {bloom.r * .8f, bloom.g * 1.65f, bloom.b * 2.f};
+                } else if (mode == Spell::Wind) {
+                    smoke = RGB{.18f, .26f, .29f} * shade;
+                    bloom = bloom * .42f;
+                } else if (mode == Spell::Water) {
+                    alpha *= .36f;
+                    smoke = RGB{.01f, .09f, .15f} * shade;
+                    bloom = bloom * .46f;
+                }
                 RGB c = fire + RGB{bloom.r * .049f, bloom.g * .028f, bloom.b * .025f} + smoke * alpha;
                 if (!transparent)
                     c = c + night * (1 - alpha);
                 row[x] = {c, transparent ? alpha : 1.f};
             }
-            pyre_resolve(row.data(), pixels.data() + 4 * y * W, W);
+            if (hdr)
+                scene_half(row.data(), hdr + 4 * y * W, W, peak, white);
+            else
+                pyre_resolve(row.data(), pixels.data() + 4 * y * W, W);
         }
     }
     return pixels.data();

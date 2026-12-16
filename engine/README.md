@@ -1,5 +1,30 @@
 # engine/
 
+## Unified assembly runtime · v0.2.0
+
+`spell-overlay` now uses [the assembly renderer](../blender_pipeline/pyre_asm/README.md)
+by default. The Rust client owns the Wayland surface, subscribes only during
+casts and destroys the surface at idle. The new HDR path blits the shared
+renderer’s premultiplied FP16 image through Vulkan. Its fallback uses three
+Wayland SHM buffers with wp_viewporter. The old Vulkan rift renderer remains
+available with `--legacy` and in its original `--offscreen` test harness.
+For exports of the shipping effects use the AppImage’s `--render`.
+
+Add GNU Make, g++ with C++20 and OpenMP, GNU binutils, SDL2 development
+headers and pkg-config to the dependencies below. Run Cargo from this
+directory for the local shaderc configuration. The shared library is built
+by `spell-overlay/build.rs`. Build the standalone player with
+`make -C ../blender_pipeline/pyre_asm`.
+
+Live defaults use Side Back for the Konsole eight and Side Forward for
+`--element fire|water|wind|confluence`. Bare-desktop gestures are opt-in
+with `--freehand`. The new `spell-ctl element NAME` command changes the
+active element. `spell-ctl cancel` clears Confluence. See the
+[release guide](../README.md) for controls and limitations.
+
+## Original runtime reference
+
+
 Runtime for Elemental Desktop Spells (owner: Fable 5.2). A Cargo workspace:
 
 | Crate | Path | What it is |

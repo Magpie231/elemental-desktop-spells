@@ -5,7 +5,9 @@
 
 use bytemuck::{Pod, Zeroable};
 
+pub mod firepath;
 pub mod sock;
+pub mod windpath;
 
 pub const MAGIC: u32 = 0x5350_454C; // "SPEL"
 pub const VERSION: u16 = 1;
@@ -119,6 +121,22 @@ pub mod phase {
 }
 
 pub const SPELL_KONSOLE_SUMMON: u16 = 0;
+pub const SPELL_FIRE: u16 = 1;
+pub const SPELL_WIND: u16 = 2;
+pub const SPELL_WATER: u16 = 3;
+pub const SPELL_CONFLUENCE: u16 = 4;
+
+/// Asset directory of each spell, indexed by `spell_id`.
+pub const SPELL_DIRS: [&str; 5] = ["00_konsole_summon", "01_fire", "02_wind_smoke", "03_water_refraction", "04_confluence"];
+
+/// `spell_id` for an asset directory name or a bare number.
+pub fn spell_from_name(name: &str) -> Option<u16> {
+    SPELL_DIRS
+        .iter()
+        .position(|d| *d == name)
+        .map(|i| i as u16)
+        .or_else(|| name.parse::<u16>().ok().filter(|i| (*i as usize) < SPELL_DIRS.len()))
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]

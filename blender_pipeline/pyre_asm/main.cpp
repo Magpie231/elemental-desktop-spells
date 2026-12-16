@@ -15,6 +15,7 @@ struct Options {
     int width = 1280, grid = 1280, frame = -1;
     bool render = false, transparent = false, once = false;
     uint32_t seed = 4301;
+    Spell spell = Spell::Fire;
 };
 Options parse(int argc, char** argv) {
     Options o;
@@ -29,7 +30,21 @@ Options parse(int argc, char** argv) {
             if (result.ec != std::errc{} || result.ptr != end)
                 throw std::invalid_argument("expected an integer");
         };
-        if (arg == "--width")
+        if (arg == "--spell" && i + 1 < argc) {
+            std::string_view spell = argv[++i];
+            if (spell == "water")
+                o.spell = Spell::Water;
+            else if (spell == "wind")
+                o.spell = Spell::Wind;
+            else if (spell == "confluence")
+                o.spell = Spell::Confluence;
+            else if (spell == "konsole")
+                o.spell = Spell::Rift;
+            else if (spell == "fire")
+                o.spell = Spell::Fire;
+            else
+                throw std::invalid_argument("expected fire, water, wind, konsole or confluence");
+        } else if (arg == "--width")
             number(o.width);
         else if (arg == "--grid")
             number(o.grid);
@@ -39,8 +54,8 @@ Options parse(int argc, char** argv) {
             o.render = true;
         else if (arg == "--frame") {
             number(o.frame);
-            if (o.frame < 0 || o.frame >= frames)
-                throw std::invalid_argument("frame must be 0..269");
+            if (o.frame < 0 || o.frame >= 480)
+                throw std::invalid_argument("frame out of range");
             o.render = true;
         } else if (arg == "--transparent")
             o.transparent = true;
@@ -48,11 +63,12 @@ Options parse(int argc, char** argv) {
             o.once = true;
         else if (arg == "--help") {
             std::puts(
-                "Pyre | Flame Trail and Ignition Burst\n"
+                "Elemental Desktop Spells   |   --spell fire|water|wind|konsole|confluence\n"
                 "  Hold either thumb button to draw, release to ignite. Space replays. Esc exits.\n"
                 "  --once         exit the player when the demo ends\n"
-                "  --render       stream 270 frames of raw RGBA8 to stdout at 60 fps\n"
-                "  --frame N      stream one frame (0..269)\n"
+                "  --render       stream 270 frames (480 for Confluence) of raw RGBA8 to stdout at 60 "
+                "fps\n"
+                "  --frame N      stream one frame (0..269, Confluence 0..479)\n"
                 "  --transparent  export straight alpha instead of the studio backdrop\n"
                 "  --width N      output width 320..3840 (default 1280)\n"
                 "  --grid N       simulation width 320..1920 (default 1280)\n"
@@ -62,6 +78,8 @@ Options parse(int argc, char** argv) {
         } else
             throw std::invalid_argument("unknown argument, see --help");
     }
+    if (o.spell != Spell::Confluence && o.frame >= frames)
+        throw std::invalid_argument("frame out of range");
     if (o.render && o.once)
         throw std::invalid_argument("--once is for playback only");
     if (!o.render && o.transparent)
@@ -69,16 +87,10 @@ Options parse(int argc, char** argv) {
     return o;
 }
 
-void cast(Pyre& pyro, int frame) {
-    float t = std::min(frame / 96.f, 1.f);
-    Vec p{120 + 520 * t + 520 * sinf(t * 3.14159f),
-          370 - 146 * sinf(t * 11.9f - .52f) * (1 - .95f * powf(t, 12))};
-    pyro.step(p, frame <= 96, frame == 96);
-}
 void writeFrames(Pyre& pyro, const Options& o) {
     const size_t bytes = size_t(o.width) * (o.width * 9 / 16) * 4;
-    for (int i = 0; i < frames; i++) {
-        cast(pyro, i);
+    for (int i = 0; i < (o.spell == Spell::Confluence ? 480 : frames); i++) {
+        pyro.demo(i);
         if (o.frame >= 0 && i != o.frame)
             continue;
         if (std::fwrite(pyro.render(o.transparent), 1, bytes, stdout) != bytes)
@@ -99,10 +111,10 @@ void play(Pyre& pyro, const Options& o) {
     std::atexit(SDL_Quit);
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
-        SDL_CreateWindow(
-            "Pyre   |   Hold a thumb button to cast    •    Space to replay    •    Esc to exit",
-            SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
-            SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI),
+        SDL_CreateWindow("1 Fire    2 Water    3 Wind    4 Konsole    5 Confluence   |   Right click to "
+                         "fuse    •    Space replay    •    Esc exit",
+                         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
+                         SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI),
         SDL_DestroyWindow);
     check(bool(window));
     std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(
@@ -121,9 +133,20 @@ void play(Pyre& pyro, const Options& o) {
         SDL_RenderPresent(r);
     };
     int demo = 0, remaining = 0;
+    bool orbit = false;
+    auto length = [&] { return pyro.spell() == Spell::Confluence ? 480 : frames; };
     int thumb = 0;
     bool release = false, painted = false;
-    Vec p{};
+    Vec p{640, 360};
+    auto start = [&] {
+        orbit = pyro.spell() == Spell::Confluence && !o.once;
+        demo = orbit ? -1 : 0;
+        remaining = orbit ? frames : 0;
+        thumb = 0;
+        release = false;
+        pyro.reset(o.seed);
+    };
+    start();
     double delta = 1.0 / rate;
     auto now = []() { return double(SDL_GetPerformanceCounter()) / SDL_GetPerformanceFrequency(); };
     double next = now();
@@ -150,12 +173,25 @@ void play(Pyre& pyro, const Options& o) {
             }
             if (o.once)
                 continue;
+            if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym >= SDLK_1 &&
+                e.key.keysym.sym <= SDLK_5) {
+                constexpr Spell modes[] = {Spell::Fire, Spell::Water, Spell::Wind, Spell::Rift,
+                                           Spell::Confluence};
+                pyro.select(modes[e.key.keysym.sym - SDLK_1], o.seed);
+                start();
+            }
             if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_SPACE && !e.key.repeat) {
-                pyro.reset(o.seed);
-                demo = 0;
-                thumb = 0;
-                release = false;
-                remaining = 0;
+                start();
+            }
+            if (pyro.spell() == Spell::Confluence) {
+                if (e.type == SDL_MOUSEMOTION)
+                    p = {float(e.motion.x), float(e.motion.y)};
+                if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_RIGHT && orbit) {
+                    p = {float(e.button.x), float(e.button.y)};
+                    orbit = false;
+                    release = true;
+                }
+                continue;
             }
             if (e.type == SDL_MOUSEBUTTONDOWN && !thumb &&
                 (e.button.button == SDL_BUTTON_X1 || e.button.button == SDL_BUTTON_X2)) {
@@ -189,11 +225,11 @@ void play(Pyre& pyro, const Options& o) {
         next = std::max(next, time - 2 * delta);
         do {
             if (demo >= 0) {
-                cast(pyro, demo++);
-                if (demo == frames)
+                pyro.demo(demo++);
+                if (demo == length())
                     demo = -1;
             } else {
-                if (thumb || release)
+                if (thumb || release || orbit)
                     remaining = frames;
                 pyro.step(p, thumb || release, release);
                 release = false;
@@ -217,6 +253,7 @@ int main(int argc, char** argv) {
         if (!std::getenv("OMP_NUM_THREADS"))
             omp_set_num_threads(std::min(10, omp_get_max_threads()));
         Pyre pyro(o.grid, o.width, o.seed);
+        pyro.select(o.spell, o.seed);
         if (o.render)
             writeFrames(pyro, o);
         else
