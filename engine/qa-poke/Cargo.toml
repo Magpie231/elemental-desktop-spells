@@ -1,0 +1,9 @@
+[package]
+name = "spell-poke"
+version = "0.1.0"
+edition = "2021"
+description = "QA helper: one synthetic pointer click through KWin's fake-input protocol (nested test sessions only)"
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }

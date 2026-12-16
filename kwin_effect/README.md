@@ -108,6 +108,10 @@ Compiled warning-free with g++ 16 against the `kwin-dev 4:6.7.4-3` headers
   `SummonWindow` on the same, already mapped window ran a second
   started/completed pair, and an unknown UUID returned `false`.
 
+`tools/capture_kwin_summon.sh` repeats that nested run and writes
+`qa/00_konsole_summon/kwin_summon_capture.mp4` and the `kwin_u_*.png`
+stills (see the header of that script for how the clip is assembled).
+
 Not tested: the real session (the plugin has never been loaded into the
 user's running KWin), HDR output, fractional scaling, and clamping against
 a panel (the nested compositor has none).

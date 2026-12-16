@@ -84,6 +84,8 @@ pub struct Gpu {
     /// Linear, clamp to transparent border: reads outside the grid are zero.
     pub linear_border: vk::Sampler,
     pub nearest: vk::Sampler,
+    /// Linear filtering, repeating: tileable maps (heat-haze normal).
+    pub linear_repeat: vk::Sampler,
 }
 
 impl Gpu {
@@ -164,6 +166,7 @@ impl Gpu {
             linear: sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?,
             linear_border: sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_BORDER)?,
             nearest: sampler(vk::Filter::NEAREST, vk::SamplerAddressMode::REPEAT)?,
+            linear_repeat: sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::REPEAT)?,
             entry,
             instance,
             pdev,

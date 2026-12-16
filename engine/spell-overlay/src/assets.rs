@@ -26,7 +26,32 @@ pub struct PbrSet {
     pub tex: [Image; 5],
 }
 
+/// The 01_fire set (`assets/01_fire/manifest.json`).
+pub struct FireAssets {
+    pub tier: String,
+    pub plume: Flipbook,
+    pub burst: Flipbook,
+    pub embers: Flipbook,
+    /// Planckian blackbody ramp, 256x4 BC6H, 800 K .. 6500 K.
+    pub lut: Image,
+    /// Tileable heat-haze normal, BC5, OpenGL Y-up.
+    pub haze: Image,
+}
+
+/// The 02_wind_smoke set (SPEC 02 section 4).
+pub struct WindAssets {
+    pub tier: String,
+    pub ribbon: Flipbook,
+    pub slash: Flipbook,
+    pub debris: Flipbook,
+    /// Tileable slipstream normal, BC5, OpenGL Y-up.
+    pub shear: Image,
+}
+
 pub struct Assets {
+    pub wind: Option<WindAssets>,
+    /// Present when `assets/01_fire` loaded; without it only spell 0 plays.
+    pub fire: Option<FireAssets>,
     pub tier: String,
     pub rift: Flipbook,
     pub embers: Flipbook,
@@ -64,25 +89,84 @@ fn flipbook(gpu: &Gpu, dir: &Path, m: &Value, name: &str) -> Res<Flipbook> {
     })
 }
 
+fn manifest(dir: &Path) -> Res<Value> {
+    let path = dir.join("manifest.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let m: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if m["schema_version"] != 1 {
+        return Err(format!("{}: schema_version {} (expected 1)", path.display(), m["schema_version"]));
+    }
+    if m["normal_y_convention"] != "opengl_y_up" || m["premultiplied_alpha"] != true {
+        return Err(format!("{}: expected opengl_y_up normals and premultiplied alpha", path.display()));
+    }
+    Ok(m)
+}
+
+impl FireAssets {
+    pub fn load(gpu: &Gpu, root: &Path) -> Res<FireAssets> {
+        let dir = root.join(spell_ipc::SPELL_DIRS[spell_ipc::SPELL_FIRE as usize]);
+        let m = manifest(&dir)?;
+        let file = |v: &Value, what: &str| -> Res<Image> {
+            let name = v.as_str().ok_or_else(|| format!("manifest: {what} missing"))?;
+            ktx::load(gpu, &dir.join(name))
+        };
+        let lut = file(&m["lut"]["blackbody_lut"]["files"]["blackbody_lut"], "lut.blackbody_lut")?;
+        if (lut.w, lut.h) != (256, 4) {
+            return Err(format!("manifest: blackbody_lut is {}x{} (expected 256x4)", lut.w, lut.h));
+        }
+        Ok(FireAssets {
+            tier: m["tier"].as_str().unwrap_or("?").to_string(),
+            plume: flipbook(gpu, &dir, &m, "fire_plume")?,
+            burst: flipbook(gpu, &dir, &m, "fire_burst")?,
+            embers: flipbook(gpu, &dir, &m, "fire_embers")?,
+            lut,
+            haze: file(&m["pbr_sets"]["heat_haze"]["files"]["normal"], "pbr_sets.heat_haze.files.normal")?,
+        })
+    }
+}
+
+impl WindAssets {
+    pub fn load(gpu: &Gpu, root: &Path) -> Res<WindAssets> {
+        let dir = root.join(spell_ipc::SPELL_DIRS[spell_ipc::SPELL_WIND as usize]);
+        let m = manifest(&dir)?;
+        let shear = m["pbr_sets"]["wind_shear"]["files"]["normal"].as_str().ok_or("manifest: pbr_sets.wind_shear.files.normal missing")?;
+        Ok(WindAssets {
+            tier: m["tier"].as_str().unwrap_or("?").to_string(),
+            ribbon: flipbook(gpu, &dir, &m, "smoke_ribbon")?,
+            slash: flipbook(gpu, &dir, &m, "wind_slash")?,
+            debris: flipbook(gpu, &dir, &m, "wind_debris")?,
+            shear: ktx::load(gpu, &dir.join(shear))?,
+        })
+    }
+}
+
 impl Assets {
-    /// `root` is the repository's `assets/` directory.
-    pub fn load(gpu: &Gpu, root: &Path, spell: &str) -> Res<Assets> {
-        let dir = root.join(spell);
-        let path = dir.join("manifest.json");
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let m: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        if m["schema_version"] != 1 {
-            return Err(format!("{}: schema_version {} (expected 1)", path.display(), m["schema_version"]));
-        }
-        if m["normal_y_convention"] != "opengl_y_up" || m["premultiplied_alpha"] != true {
-            return Err(format!("{}: expected opengl_y_up normals and premultiplied alpha", path.display()));
-        }
+    /// `root` is the repository's `assets/` directory. Loads every spell's set.
+    pub fn load(gpu: &Gpu, root: &Path) -> Res<Assets> {
+        let dir = root.join(spell_ipc::SPELL_DIRS[spell_ipc::SPELL_KONSOLE_SUMMON as usize]);
+        let m = manifest(&dir)?;
+        let fire = match FireAssets::load(gpu, root) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!("spell-overlay: 01_fire assets not loaded, Pyromancy is off: {e}");
+                None
+            }
+        };
+        let wind = match WindAssets::load(gpu, root) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!("spell-overlay: 02_wind_smoke assets not loaded, Aeromancy is off: {e}");
+                None
+            }
+        };
         let s = &m["pbr_sets"]["sigil_eight"];
         let pbr = |key: &str| -> Res<Image> {
             let file = s["files"][key].as_str().ok_or_else(|| format!("manifest: sigil_eight.files.{key} missing"))?;
             ktx::load(gpu, &dir.join(file))
         };
         Ok(Assets {
+            fire,
+            wind,
             tier: m["tier"].as_str().unwrap_or("?").to_string(),
             rift: flipbook(gpu, &dir, &m, "rift_vortex")?,
             embers: flipbook(gpu, &dir, &m, "spark_embers")?,
@@ -94,6 +178,16 @@ impl Assets {
     pub fn destroy(&self, gpu: &Gpu) {
         for i in self.rift.tex.iter().chain(&self.embers.tex).chain(&self.sigil.tex).chain(std::iter::once(&self.blue_noise)) {
             gpu.destroy_image(i);
+        }
+        if let Some(f) = &self.wind {
+            for i in f.ribbon.tex.iter().chain(&f.slash.tex).chain(&f.debris.tex).chain([&f.shear]) {
+                gpu.destroy_image(i);
+            }
+        }
+        if let Some(f) = &self.fire {
+            for i in f.plume.tex.iter().chain(&f.burst.tex).chain(&f.embers.tex).chain([&f.lut, &f.haze]) {
+                gpu.destroy_image(i);
+            }
         }
     }
 }

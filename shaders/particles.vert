@@ -18,6 +18,7 @@ layout(location = 0) out vec2 vUv;
 layout(location = 1) out vec2 vWorld;
 layout(location = 2) flat out float vFrame;
 layout(location = 3) flat out float vOpacity;
+layout(location = 4) flat out float vTemp;
 
 void main() {
     Particle q = p[gl_InstanceIndex];
@@ -27,6 +28,7 @@ void main() {
         vWorld = vec2(0.0);
         vFrame = 0.0;
         vOpacity = 0.0;
+        vTemp = 0.0;
         return;
     }
     vec2 corner = vec2((gl_VertexIndex == 1 || gl_VertexIndex == 2 || gl_VertexIndex == 4) ? 1.0 : 0.0,
@@ -40,6 +42,8 @@ void main() {
     vUv = corner;
     vWorld = world;
     vFrame = t * (pc.params.x - 1.0);
+    // Cinders cool along the blackbody ramp as they age (fire_flipbook.frag).
+    vTemp = mix(1.0, 0.45, t);
     vOpacity = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.65, 1.0, t)) * pc.params.z;
     gl_Position = vec4(world / pc.heroPx * 2.0 - 1.0, 0.0, 1.0);
 }

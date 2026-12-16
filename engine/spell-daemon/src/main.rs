@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use spell_daemon::bridge::{Bridge, BridgeEvt};
+use spell_daemon::fire;
+use spell_daemon::wind;
 use spell_daemon::fusion::Fusion;
 use spell_daemon::gesture::{self, Cast, Outcome, Recognizer, MODE_BARE, MODE_CHORD, P2};
 use spell_daemon::inhibitor::{self, ProcInfo};
@@ -20,7 +22,7 @@ use spell_daemon::timeline::{self, Running, Step};
 use spell_daemon::world::World;
 use spell_daemon::{server, Evt};
 use spell_ipc::sock::{self, Conn, Listener};
-use spell_ipc::{buttons, ctx, fnv1a64, now_ns, phase, InhibitorStatePayload, Msg, PointerSamplePayload, SpellEventPayload};
+use spell_ipc::{buttons, ctx, fnv1a64, now_ns, phase, InhibitorStatePayload, Msg, PointerSamplePayload, SpellEventPayload, SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON, SPELL_WIND};
 
 /// Pointer samples go out at most this often (1000 Hz); faster devices are coalesced.
 const MIN_SAMPLE_NS: u64 = 900_000;
@@ -35,7 +37,10 @@ struct Args {
     spawn: Option<Vec<String>>,
     bridge: bool,
     audio: bool,
+    evdev: bool,
     assets: PathBuf,
+    /// The channelled element at start: `SPELL_FIRE` or `SPELL_WIND`.
+    element: u16,
 }
 
 fn usage() -> ! {
@@ -43,10 +48,13 @@ fn usage() -> ! {
         "spell-daemon [options]\n\
          \x20 --hero NAME        hero output (default DP-1)\n\
          \x20 --chord side|rmb|none  drag-chord button (default side = BTN_SIDE)\n\
+         \x20 --element fire|wind  what a channelled stroke conjures (default fire;\n\
+         \x20                    change it later with: spell-ctl element NAME)\n\
          \x20 --summon-cmd CMD   command spawned on cast (default: konsole)\n\
          \x20 --no-spawn         do not spawn anything on cast\n\
          \x20 --no-bridge        do not load the KWin bridge script (replay-only testing)\n\
          \x20 --no-audio         do not open an audio stream\n\
+         \x20 --no-evdev         do not read input devices (replay only; for nested test sessions)\n\
          \x20 --assets DIR       spell assets directory (default: $SPELL_ASSETS or ./assets)\n\
          \x20 --status           print the running daemon's status and exit"
     );
@@ -60,7 +68,9 @@ fn parse_args() -> Args {
         spawn: Some(vec!["konsole".into()]),
         bridge: true,
         audio: true,
+        evdev: true,
         assets: std::env::var_os("SPELL_ASSETS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("assets")),
+        element: SPELL_FIRE,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -79,6 +89,8 @@ fn parse_args() -> Args {
             "--no-spawn" => a.spawn = None,
             "--no-bridge" => a.bridge = false,
             "--no-audio" => a.audio = false,
+            "--no-evdev" => a.evdev = false,
+            "--element" => a.element = element_from(&val()).unwrap_or_else(|| usage()),
             "--assets" => a.assets = PathBuf::from(val()),
             "--status" => {
                 let code = std::process::Command::new(std::env::current_exe().unwrap().with_file_name("spell-ctl"))
@@ -106,10 +118,39 @@ struct ActiveCast {
     target_hash: u64,
 }
 
+/// `fire`, `wind` or a spell directory name to the channelled element.
+fn element_from(name: &str) -> Option<u16> {
+    match name {
+        "fire" => Some(SPELL_FIRE),
+        "wind" | "smoke" => Some(SPELL_WIND),
+        n => spell_ipc::spell_from_name(n).filter(|s| *s == SPELL_FIRE || *s == SPELL_WIND),
+    }
+}
+
+/// The Ignition Burst or Wind Slash that is playing out.
+struct FireBurst {
+    /// Its `Decay` step and its end, seconds after the launch.
+    decay_s: f64,
+    end_s: f64,
+    /// Direction of a Wind Slash, radians (`param0` of its events).
+    angle: f32,
+    id: u64,
+    t0_ns: u64,
+    seed: u32,
+    origin: (f32, f32),
+    intensity: f32,
+    decay_sent: bool,
+}
+
 struct Replay {
+    /// Only this spell reacts to the injected samples (`None`: all of them).
+    spell: Option<u16>,
     seed: u32,
     force_bare: bool,
     last: Option<(f32, f32)>,
+    /// QA: keep the trace bed sounding until this time (`hold_preview`).
+    hold_bed_until_ns: u64,
+    last_hold_ns: u64,
 }
 
 struct Core {
@@ -139,6 +180,20 @@ struct Core {
     manual_pause: bool,
     proc_cache: Option<(u32, ProcInfo)>,
     inhibit_changes: u64,
+    // 01_fire
+    fire: fire::Channel,
+    fire_id: u64,
+    fire_burst: Option<FireBurst>,
+    fire_bursts: u64,
+    last_burst: Value,
+    /// Which spell the channelled stroke conjures: 01_fire or 02_wind_smoke.
+    /// They share the channelling state above; one is active at a time.
+    element: u16,
+    /// A replay of the other element switched it; put back when it has played out.
+    element_restore: Option<u16>,
+    slash: wind::Slash,
+    slashes: u64,
+    last_slash: Value,
     // casts
     cast: Option<ActiveCast>,
     summon_target: u64,
@@ -261,6 +316,34 @@ impl Core {
         if forced.is_some() {
             flags |= ctx::REPLAY_SYNTHETIC;
         }
+        // 01_fire: the trail is channelled over bare desktop with nothing
+        // held, or anywhere on the hero output with the fire chord.
+        let only = self.replay.as_ref().and_then(|r| r.spell);
+        let element = self.element;
+        let fire_on = only.is_none_or(|s| s == element) && self.cast.is_none() && !self.inhibited();
+        let fire_chord = self.buttons & buttons::SIDE_FWD != 0 && self.buttons & buttons::LMB == 0 && self.args.chord != buttons::SIDE_FWD && output == 0;
+        let fire_eligible = output == 0 && bare && self.buttons & !buttons::SIDE_FWD == 0;
+        let fire_action = if fire_on {
+            self.fire.push(fire::Sample {
+                t: t_ns as f64 * 1e-9,
+                speed: d.speed(),
+                // A whip detonates the fire; the wind's cast is the slash below.
+                jerk: if element == SPELL_FIRE { d.jerk } else { 0.0 },
+                eligible: fire_eligible,
+                chord: fire_chord,
+            })
+        } else {
+            None
+        };
+        let slash = if fire_on && element == SPELL_WIND {
+            self.slash.scale = 2160.0 / self.world.hero_size_px().1.max(1.0);
+            self.slash.push(t_ns as f64 * 1e-9, (x, y), d.speed(), fire_eligible || fire_chord)
+        } else {
+            None
+        };
+        if self.fire.channeling() {
+            flags |= ctx::CHANNELING;
+        }
         self.last_sample_ns = t_ns;
         self.moving = true;
         self.last_pos_px = (x, y);
@@ -291,12 +374,161 @@ impl Core {
             0
         };
         let width = self.world.hero_size_px().0;
-        self.sfx.pointer(d.speed(), d.jerk, (x / width).clamp(0.0, 1.0), mode != 0);
+        self.sfx.pointer(d.speed(), d.jerk, (x / width).clamp(0.0, 1.0), mode != 0 || self.fire.channeling());
+        if let Some(a) = fire_action {
+            self.on_fire(a, t_ns, (x, y), d.speed());
+        }
+        if let Some(h) = slash {
+            self.on_slash(h, t_ns);
+        }
 
+        if only.is_some_and(|s| s != SPELL_KONSOLE_SUMMON) {
+            return;
+        }
         match self.recog.push(t_ns as f64 * 1e-9, x, y, mode) {
             Some(Outcome::Preview { at, confidence, .. }) => self.on_preview(t_ns, at, confidence),
             Some(Outcome::Cast(c)) => self.on_cast(t_ns, c),
             None => {}
+        }
+    }
+
+    // ---- 01_fire and 02_wind_smoke (the channelled element) ---------------
+
+    fn fire_event(&self, id: u64, index: u64, ph: u8, ts: u64, at: (f32, f32), seed: u32, intensity: f32, duration: f32, burst: bool) -> SpellEventPayload {
+        SpellEventPayload {
+            event_id: (id << 8) | index,
+            timestamp_ns: ts,
+            spell_id: self.element,
+            phase: ph,
+            seed,
+            origin_x_px: at.0,
+            origin_y_px: at.1,
+            intensity,
+            duration_sec: duration,
+            // param1 tells the two timelines apart: 0 the trail, 1 the burst.
+            param1: if burst { 1.0 } else { 0.0 },
+            ..Default::default()
+        }
+    }
+
+    fn fire_seed(&self, t_ns: u64) -> u32 {
+        match &self.replay {
+            Some(r) => r.seed,
+            None => (fnv1a64(&format!("fire:{t_ns}")) & 0xffff_ffff) as u32,
+        }
+    }
+
+    fn on_fire(&mut self, a: fire::Action, t_ns: u64, at: (f32, f32), speed: f32) {
+        let intensity = (speed / 1600.0).clamp(0.0, 2.0);
+        match a {
+            fire::Action::Ignite => {
+                self.fire_id = self.next_cast_id;
+                self.next_cast_id += 1;
+                self.sfx.channel(self.element, true);
+                let e = self.fire_event(self.fire_id, 1, phase::SUSTAIN, t_ns, at, self.fire_seed(t_ns), intensity, 0.0, false);
+                self.broadcast(&Msg::Event(e));
+            }
+            fire::Action::Extinguish => {
+                self.sfx.channel(self.element, false);
+                let e = self.fire_event(self.fire_id, 2, phase::DECAY, t_ns, at, 0, 0.0, 0.0, false);
+                self.broadcast(&Msg::Event(e));
+            }
+            fire::Action::Burst => {
+                let seed = self.fire_seed(t_ns);
+                let width = self.world.hero_size_px().0;
+                // Audio first: it has the tightest budget (25 ms to onset).
+                self.sfx.cast(SPELL_FIRE, (at.0 / width).clamp(0.0, 1.0), seed, intensity);
+                let id = self.next_cast_id;
+                self.next_cast_id += 1;
+                for (i, ph) in [(1, phase::CAST_ONSET), (2, phase::IMPACT)] {
+                    let e = self.fire_event(id, i, ph, t_ns, at, seed, intensity, fire::BURST_END_S as f32, true);
+                    self.broadcast(&Msg::Event(e));
+                }
+                self.fire_burst = Some(FireBurst { decay_s: fire::BURST_DECAY_S, end_s: fire::BURST_END_S, angle: 0.0, id, t0_ns: t_ns, seed, origin: at, intensity, decay_sent: false });
+                self.fire_bursts += 1;
+                self.last_burst = json!({
+                    "id": id, "t_ns": t_ns, "seed": seed, "origin_px": [at.0, at.1], "speed_px_s": speed,
+                    "replay": self.replay.is_some(),
+                });
+                eprintln!("spell-daemon: ignition burst {}", self.last_burst);
+            }
+        }
+    }
+
+    /// Wind Slash: the stroke `h` just ended at `t_ns`.
+    fn on_slash(&mut self, h: wind::Hit, t_ns: u64) {
+        let seed = self.fire_seed(t_ns);
+        let intensity = (h.speed / 2400.0).clamp(0.0, 2.0);
+        let width = self.world.hero_size_px().0;
+        let angle = h.dir.1.atan2(h.dir.0);
+        // Audio first: it has the tightest budget (25 ms to onset).
+        self.sfx.cast(SPELL_WIND, (h.to.0 / width).clamp(0.0, 1.0), seed, intensity);
+        let id = self.next_cast_id;
+        self.next_cast_id += 1;
+        for (i, ph) in [(1, phase::CAST_ONSET), (2, phase::IMPACT)] {
+            let mut e = self.fire_event(id, i, ph, t_ns, h.to, seed, intensity, wind::SLASH_END_S as f32, true);
+            e.param0 = angle;
+            self.broadcast(&Msg::Event(e));
+        }
+        self.fire_burst = Some(FireBurst { decay_s: wind::SLASH_DECAY_S, end_s: wind::SLASH_END_S, angle, id, t0_ns: t_ns, seed, origin: h.to, intensity, decay_sent: false });
+        self.slashes += 1;
+        self.last_slash = json!({
+            "id": id, "t_ns": t_ns, "seed": seed, "origin_px": [h.to.0, h.to.1], "from_px": [h.from.0, h.from.1],
+            "direction": [h.dir.0, h.dir.1], "angle_rad": angle, "stroke_ms": h.duration_s * 1e3, "speed_px_s_at_2160p": h.speed,
+            "replay": self.replay.is_some(),
+        });
+        eprintln!("spell-daemon: wind slash {}", self.last_slash);
+    }
+
+    /// Time-driven half: the idle dwell, a stroke that stopped dead, and the
+    /// burst's (or slash's) Decay step.
+    fn advance_fire(&mut self, now: u64) {
+        if let Some(fire::Action::Extinguish) = self.fire.tick(now as f64 * 1e-9) {
+            self.on_fire(fire::Action::Extinguish, now, self.last_pos_px, 0.0);
+        }
+        if self.element == SPELL_WIND && self.cast.is_none() && !self.inhibited() {
+            if let Some(h) = self.slash.tick(now as f64 * 1e-9) {
+                self.on_slash(h, now);
+            }
+        }
+        if let Some(b) = self.fire_burst.as_mut() {
+            let decay_ns = b.t0_ns + (b.decay_s * 1e9) as u64;
+            let (id, seed, origin, intensity, tail, angle) = (b.id, b.seed, b.origin, b.intensity, (b.end_s - b.decay_s) as f32, b.angle);
+            let send = !b.decay_sent && now >= decay_ns;
+            b.decay_sent |= send;
+            if now >= b.t0_ns + (b.end_s * 1e9) as u64 {
+                self.fire_burst = None;
+            }
+            if send {
+                let mut e = self.fire_event(id, 3, phase::DECAY, decay_ns, origin, seed, intensity, tail, true);
+                e.param0 = angle;
+                self.broadcast(&Msg::Event(e));
+            }
+        }
+        if self.replay.is_none() && !self.fire.channeling() && self.fire_burst.is_none() {
+            if let Some(e) = self.element_restore.take() {
+                self.element = e;
+            }
+        }
+    }
+
+    /// Put the fire out at once (inhibitor, or the rift takes the stage).
+    fn cancel_fire(&mut self) {
+        if self.fire.channeling() || self.fire_burst.is_some() {
+            let e = self.fire_event(self.fire_id, 0xff, phase::CANCEL, now_ns(), self.last_pos_px, 0, 0.0, 0.0, false);
+            self.broadcast(&Msg::Event(e));
+            self.sfx.cancel(self.element);
+        }
+        self.fire.reset();
+        self.slash.reset();
+        self.fire_burst = None;
+    }
+
+    /// Switch the channelled element; whatever is burning goes out first.
+    fn set_element(&mut self, element: u16) {
+        if element != self.element {
+            self.cancel_fire();
+            self.element = element;
         }
     }
 
@@ -354,6 +586,8 @@ impl Core {
         if self.cast.is_some() || self.inhibited() {
             return;
         }
+        // The vertical 8 is being drawn: the rift has the stage.
+        self.cancel_fire();
         let e = SpellEventPayload {
             event_id: self.next_cast_id << 8,
             timestamp_ns: t_ns,
@@ -375,6 +609,7 @@ impl Core {
         if self.inhibited() {
             return;
         }
+        self.cancel_fire();
         // SPEC section 3: the sigil is drawn at the gesture height, 420..760 px.
         let sigil_h = c.bbox_h.clamp(420.0, 760.0);
         let origin = self.world.clamp_origin(c.origin.x, c.origin.y, sigil_h * 0.5);
@@ -387,7 +622,7 @@ impl Core {
         let intensity = (c.mean_speed / 1600.0).clamp(0.0, 2.0);
         let width = self.world.hero_size_px().0;
         // Audio first: it has the tightest budget (25 ms to onset).
-        self.sfx.cast((origin.0 / width).clamp(0.0, 1.0), seed, intensity);
+        self.sfx.cast(SPELL_KONSOLE_SUMMON, (origin.0 / width).clamp(0.0, 1.0), seed, intensity);
         self.cast = Some(ActiveCast {
             id,
             run: Running::new(t_ns),
@@ -466,7 +701,7 @@ impl Core {
             };
             let e = self.event(&c, &step, now_ns(), 0xff);
             self.broadcast(&Msg::Event(e));
-            self.sfx.cancel();
+            self.sfx.cancel(SPELL_KONSOLE_SUMMON);
             self.summon_target = 0;
         }
     }
@@ -519,6 +754,7 @@ impl Core {
             self.inhibit_changes += 1;
             if now_inhibited {
                 self.cancel_cast();
+                self.cancel_fire();
                 self.recog.reset();
                 self.kin.rest();
                 self.moving = false;
@@ -540,7 +776,7 @@ impl Core {
 
     // ---- clients -------------------------------------------------------
 
-    fn status(&self) -> Value {
+    fn status(&self, audio_spell: u16) -> Value {
         let cpu = std::fs::read_to_string("/proc/self/stat")
             .ok()
             .and_then(|s| {
@@ -593,7 +829,22 @@ impl Core {
             "cast_active": self.cast.is_some(),
             "cooldown": self.recog.in_cooldown(now_ns() as f64 * 1e-9),
             "last_cast": self.last_cast,
-            "audio": self.sfx.status(),
+            "element": SPELL_DIRS[self.element as usize],
+            "wind": {
+                "channeling": self.element == SPELL_WIND && self.fire.channeling(),
+                "slash_active": self.element == SPELL_WIND && self.fire_burst.is_some(),
+                "slashes": self.slashes,
+                "cooldown": self.slash.in_cooldown(now_ns() as f64 * 1e-9),
+                "last_slash": self.last_slash,
+            },
+            "fire": {
+                "channeling": self.element == SPELL_FIRE && self.fire.channeling(),
+                "burst_active": self.element == SPELL_FIRE && self.fire_burst.is_some(),
+                "bursts": self.fire_bursts,
+                "cooldown": self.fire.in_cooldown(now_ns() as f64 * 1e-9),
+                "last_burst": self.last_burst,
+            },
+            "audio": self.sfx.status(audio_spell),
         })
     }
 
@@ -602,7 +853,9 @@ impl Core {
         let reply = |ok: bool, cmd: &str| Msg::Control(json!({ "reply": cmd, "ok": ok }).to_string());
         match v["cmd"].as_str().unwrap_or("") {
             "status" => {
-                let s = Msg::Control(self.status().to_string());
+                // "spell" picks whose mixer telemetry is reported under "audio".
+                let spell = v["spell"].as_str().and_then(spell_ipc::spell_from_name).unwrap_or(SPELL_KONSOLE_SUMMON);
+                let s = Msg::Control(self.status(spell).to_string());
                 self.send_to(id, &s);
             }
             "subscribe" => {
@@ -624,15 +877,47 @@ impl Core {
                     self.kin = Kinematics::new();
                     self.recog.reset();
                     self.buttons = 0;
+                    self.cancel_fire();
+                    let spell = v["spell"].as_str().and_then(spell_ipc::spell_from_name);
+                    // A replay of the other element conjures that one, then hands back.
+                    if let Some(e) = spell.filter(|s| (*s == SPELL_FIRE || *s == SPELL_WIND) && *s != self.element) {
+                        self.element_restore.get_or_insert(self.element);
+                        self.element = e;
+                    }
                     self.replay = Some(Replay {
+                        spell,
                         seed: v["seed"].as_u64().unwrap_or(0) as u32,
                         force_bare: v["force_bare"].as_bool().unwrap_or(true),
                         last: None,
+                        hold_bed_until_ns: 0,
+                        last_hold_ns: 0,
                     });
                 }
                 self.send_to(id, &reply(ok, "inject_replay_start"));
             }
+            // QA aid (pan and loop-wrap check): sustain the trace bed for
+            // `duration` seconds of an injected replay, whatever is drawn.
+            "hold_preview" => {
+                let ok = match self.replay.as_mut() {
+                    Some(r) => {
+                        r.hold_bed_until_ns = now_ns() + (v["duration"].as_f64().unwrap_or(0.0).clamp(0.0, 30.0) * 1e9) as u64;
+                        true
+                    }
+                    None => false,
+                };
+                self.send_to(id, &reply(ok, "hold_preview"));
+            }
+            "set_element" => {
+                let e = v["element"].as_str().and_then(element_from);
+                if let Some(e) = e {
+                    self.element_restore = None;
+                    self.set_element(e);
+                }
+                self.send_to(id, &reply(e.is_some(), "set_element"));
+            }
             "inject_replay_stop" => {
+                // A trail still burning goes out by its own dwell.
+                self.buttons = 0;
                 self.replay = None;
                 self.kin = Kinematics::new();
                 self.recog.reset();
@@ -678,12 +963,20 @@ impl Core {
         }
         let last = r.last.replace((p.x_px, p.y_px)).unwrap_or((p.x_px, p.y_px));
         let force = r.force_bare;
+        let now = now_ns();
+        let hold = now < r.hold_bed_until_ns && now - r.last_hold_ns >= 200_000_000;
+        if hold {
+            r.last_hold_ns = now;
+        }
         self.buttons = p.buttons_mask;
         let scale = self.world.hero().map(|h| h.scale).unwrap_or(1.0);
         let (gx, gy) = self.world.from_hero_px(p.x_px, p.y_px);
         let (dx, dy) = ((p.x_px - last.0) as f64 / scale, (p.y_px - last.1) as f64 / scale);
         self.last_raw_ns = p.timestamp_ns;
         self.sample(p.timestamp_ns, gx, gy, dx, dy, Some(force));
+        if hold {
+            self.sfx.preview();
+        }
     }
 
     fn handle(&mut self, e: Evt) -> bool {
@@ -728,6 +1021,15 @@ impl Core {
         if let Some(d) = self.cast.as_ref().and_then(|c| c.run.next_deadline_ns()) {
             until(d);
         }
+        if let Some(d) = self.fire.deadline() {
+            until((d * 1e9) as u64 + 1_000_000);
+        }
+        if let Some(d) = self.slash.deadline() {
+            until((d * 1e9) as u64 + 1_000_000);
+        }
+        if let Some(b) = &self.fire_burst {
+            until(b.t0_ns + ((if b.decay_sent { b.end_s } else { b.decay_s }) * 1e9) as u64);
+        }
         if self.moving && self.replay.is_none() {
             until(self.last_raw_ns.max(self.last_sample_ns) + REST_NS);
         }
@@ -771,7 +1073,7 @@ fn main() {
     }
 
     let input = InputCtl::new();
-    {
+    if args.evdev {
         let (ctl, tx) = (input.clone(), tx.clone());
         std::thread::Builder::new().name("evdev".into()).spawn(move || input::run(ctl, tx)).unwrap();
     }
@@ -814,6 +1116,16 @@ fn main() {
         manual_pause: false,
         proc_cache: None,
         inhibit_changes: 0,
+        fire: fire::Channel::default(),
+        fire_id: 0,
+        fire_burst: None,
+        fire_bursts: 0,
+        last_burst: Value::Null,
+        element: args.element,
+        element_restore: None,
+        slash: wind::Slash::default(),
+        slashes: 0,
+        last_slash: Value::Null,
         cast: None,
         summon_target: 0,
         next_cast_id: 1,
@@ -845,6 +1157,7 @@ fn main() {
         let now = now_ns();
         core.rest_check(now);
         core.advance_cast(now);
+        core.advance_fire(now);
     }
     eprintln!("spell-daemon: shutting down");
     // Dropping the bridge unloads the KWin script; dropping the listener
