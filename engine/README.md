@@ -15,7 +15,7 @@ Runtime for Elemental Desktop Spells (owner: Fable 5.2). A Cargo workspace:
 
 ```sh
 cd engine
-cargo test                 # 60 tests, no compositor, GPU or sound card needed
+cargo test                 # 77 tests, no compositor, GPU or sound card needed
 cargo build --release
 target/release/spell-daemon --assets ../assets
 target/release/spell-overlay --assets ../assets
@@ -210,12 +210,15 @@ actually in force and the sink's ALSA headroom and reports the sum.
 ## spell-ctl
 
 ```
-spell-ctl status [--json]     daemon, pointer, inhibitor and audio state
+spell-ctl status [--json] [--spell S]
+                              daemon, pointer, inhibitor and audio state
+                              (S picks whose mixer is reported under "audio")
 spell-ctl pause | resume      manual inhibitor
 spell-ctl watch [--pointer]   print IPC traffic
 spell-ctl replay [--seed N] [--variant 1..4] [--x PX --y PX] [--height PX]
                  [--aspect R] [--duration S] [--respect-windows] [--json]
-spell-ctl sweep [--from X --to X] [--duration S]
+spell-ctl replay --spell 01_fire [--seed N] [--json]
+spell-ctl sweep [--spell S] [--from X --to X] [--duration S]
 spell-ctl cast [--x PX --y PX]
 spell-ctl reload-assets
 spell-ctl debug-overlay on|off
@@ -226,11 +229,18 @@ follows the cast to `Decay` and prints the cast-relative event times (with
 `--json`, also the wall-clock time of the onset for lining up a recording).
 The same seed gives the same cast: same bounding box, confidence and origin.
 
+`replay --spell 01_fire` feeds the Pyromancy sequence (`spell-ipc/src/firepath.rs`,
+default seed 4301): an S-curve sweep with the fire stance chord held for
+0.65 s, then a whip-flick. The daemon lights the trail on the first sample
+and detects the burst from the jerk of the whip's reversal; the command
+prints the events relative to the ignition and exits 3 if no burst came.
+
 `sweep` is a QA aid: it moves the pointer in a straight horizontal line
 across the hero output (X as a fraction of its width, default 0.10 to 0.90
 in 3.2 s) with the trace bed held, so stereo pan and the bed's loop wrap
 can be recorded. It never casts, and prints the pan RTPC along the way and
-the number of loop wraps (`audio.bed_wraps` in status).
+the number of loop wraps (`audio.bed_wraps` in status). With `--spell 01_fire`
+the bed is the flame roar, held by the fire stance chord instead.
 
 ## spell-overlay
 
@@ -282,8 +292,10 @@ GPU frame time percentiles from Vulkan timestamp queries, frame intervals,
 wake time, and for the last cast its onset timestamp and the latency from
 there to the first frame and to the first frame that draws the rift.
 
-**Offscreen.** `spell-overlay --offscreen DIR [--size WxH] [--seed N]
-[--keys T,...] [--raw-video FILE]` renders one cast with no compositor at a
+**Offscreen.** `spell-overlay --offscreen DIR [--spell NAME] [--size WxH]
+[--seed N] [--keys T,...] [--rects X,Y,W,H;...] [--backdrop RRGGBB]
+[--raw-video FILE]` renders one cast (or, for `01_fire`, its replay
+sequence, with `--rects` standing in for windows) with no compositor at a
 fixed 120 Hz step through the same passes, writes the keyframes as PPM (SDR,
 over black), optionally every frame as raw RGBA8, and prints GPU timings.
 `tools/replay_gesture.sh` uses it for the picture of `capture.mp4`, because
@@ -293,3 +305,74 @@ Not implemented: desktop refraction behind the rift. It needs a live copy
 of the desktop (PipeWire screencast through the portal, which asks for
 consent, plus `libpipewire-0.3-dev`), so the overlay always runs the
 "degrade" path the spec allows.
+
+## 01_fire: Pyromancy
+
+Spell id 1 runs beside the summon (spell id 0, unchanged: its offscreen
+keyframes are bit-identical to Sprint 0's). The two share the fluid grid and
+the particle pool, so one has the stage at a time: a trace preview or cast
+of the 8 puts the fire out, and fire events are ignored while a summon plays.
+
+**Activation** (`spell-daemon/src/fire.rs`, pure and unit-tested):
+
+| What | Rule |
+| :--- | :--- |
+| Trail lights | speed >= 650 px/s for >= 80 ms over bare desktop with no button held, or at once with the fire stance chord `BTN_EXTRA` (anywhere on the hero output). If `--chord` is set to that same button, the summon keeps it. |
+| Stays lit | any motion over bare desktop above 60 px/s, or the chord held |
+| Goes out | 250 ms without that (also with no samples at all: a timer, not the next sample) |
+| Ignition Burst | jerk >= 1.2e7 px/s^3 while channelling, not in the first 150 ms after lighting, 0.90 s cooldown. A steady stroke stays below 1e6; the replay's sweep peaks below a quarter of the threshold. |
+
+Events carry `spell_id = 1`. `param1` tells the two timelines apart: 0 is
+the trail (`Sustain` when it lights, `Decay` when it goes out), 1 is the
+burst (`CastOnset` and `Impact` together at the whip, `Decay` 0.70 s later).
+`Cancel` cuts both. Pointer samples carry `CHANNELING` while the trail burns.
+`status` has a `fire` object.
+
+A consequence of the two activation rules: drawing the summon's 8 quickly
+over bare desktop lights the trail for the first part of the stroke, until
+the recogniser's trace preview puts it out.
+
+**Audio.** The engine holds one mixer per spell (`Engine::new` takes the
+list; their outputs are summed into the one stream) and each has a
+`Profile`, its cast timeline. The fire's: the bed (`loop_bed`) plays at
+-2 dB for as long as the trail is channelled (`Cmd::Channel`), with the same
+speed-to-pitch/low-pass and position-to-pan/Haas modulation as the summon;
+the burst starts onset, sub and accent on the same frame, hands the bed over
+to `tail_decay` between 0.10 and 0.45 s, and is exactly silent 1.30 s after
+the burst (2.00 s on the replay timeline).
+
+**Picture** (`spell-overlay/src/pyro.rs` decides, `render.rs` draws):
+
+- *Trail.* `fire_plume` instances laid along the 1000 Hz path (every sample
+  the daemon sends is used, not one per frame), about every 40 px, each
+  leaning back along the stroke, starting at its own frame of the plume and
+  living 0.3 to 0.6 s. Size, temperature, heat and soot injection, spark
+  rate and haze all grow with speed up to 2400 px/s. A head flame at the
+  cursor is two phase-shifted instances cross-faded, because the plume is
+  not a loop. At rest the head sheds a small cool puff every 70 ms.
+- *Burst.* `fire_burst`, frames 0 to 63 linear over 1.30 s (about 1.6x the
+  native 30 fps) with optical-flow blending, 220 to 360 cinders from the
+  shared pool (radial ejection, carried upward by the flow, bouncing off
+  window rects), a radial push and heat into the fluid.
+- *Blackbody LUT.* `fire_flipbook.frag`: at the baked temperature
+  (`bbf_e.A`) the emission is exactly the HDR atlas; a cooler instance moves
+  every texel down the ramp by the ratio `lut(T_now) / lut(T_baked)`, and
+  heat in the fluid around it holds the temperature up. The fluid's own heat
+  field is drawn through the LUT in `fire_smoke.frag` (up to about 2400 K).
+  The LUT is sampled at `u = (0.5 + 255 T) / 256`.
+- *Highlights.* Radiance reaches 16x reference white with a strong red
+  excess; rolling each channel off separately clips amber to flat yellow.
+  While the fire is on screen the composite rolls off the largest channel
+  (hue kept) and runs to white only towards white-hot. The summon's path is
+  untouched.
+- *Heat haze.* In the composite: where the fluid carries heat, the scene is
+  sampled through `heat_haze_normal` (two scales, scrolling upward, `ny`
+  negated). There is no picture of the desktop behind the layer, so it is
+  the spell's own layers that shimmer, as the work order allows.
+- *Rim light.* `fire_rim.*`: one quad per window rect, a line on the border
+  with inverse-square falloff to the flame cursor and the burst core, only
+  on edges that face the light, never where a higher window covers the
+  border, colour (2.4, 0.95, 0.20), flickering with the flame.
+
+Not verified: how it looks in HDR on the real display (the captures are
+SDR), and the speed rule with a real mouse (the replay uses the chord).

@@ -2,15 +2,22 @@
 # Deterministic replay + Stage 2 QA capture.
 #
 #   tools/replay_gesture.sh --spell 00_konsole_summon --seed 4201 [--out-dir qa/00_konsole_summon]
+#   tools/replay_gesture.sh --spell 01_fire --seed 4301 [--out-dir qa/01_fire]
 #       [--capture auto|wf-recorder|offscreen] [--summon] [--keep-running]
 #       [--gpu-wait SECONDS] [--allow-busy-gpu]
 #
-# Draws the seeded 1000 Hz vertical 8 into spell-daemon (replay_synthetic
+# Feeds the spell's seeded 1000 Hz gesture into spell-daemon (replay_synthetic
 # samples), records it, and writes into the out dir:
 #   capture.mp4            video + the spell's audio
-#   keyframes/t_<T>s.png   T = 0.0 0.2 0.5 1.0 2.0 s after CastOnset
-#   pan_loop_verify.wav    the trace bed during a 10 % -> 90 % pointer sweep
+#   keyframes/t_<T>s.png   seconds on the spell's timeline
+#   pan_loop_verify.wav    the spell's bed during a 10 % -> 90 % pointer sweep
 #   perf_telemetry.json    measurements and pass/fail against the budgets
+#
+# 00_konsole_summon: a vertical 8; the timeline starts at CastOnset; keyframes
+#   at 0.0 0.2 0.5 1.0 2.0 s.
+# 01_fire: an S-curve channelling sweep (fire stance chord held) for 0.65 s and
+#   a whip-flick that sets off the Ignition Burst at 0.70 s; the timeline starts
+#   when the trail ignites; keyframes at 0.0 0.2 0.5 0.8 1.0 2.0 s.
 #
 # GPU work here and the asset bakes share one machine, so the whole run holds
 # /tmp/elemental-spells-gpu.lock (waiting up to --gpu-wait seconds, default
@@ -63,7 +70,11 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$spell" ] || die "--spell is required"
 [ -d "$repo/assets/$spell" ] || die "no assets for spell '$spell'"
-[ "$spell" = 00_konsole_summon ] || die "only 00_konsole_summon is implemented in the engine"
+case "$spell" in
+    00_konsole_summon) keys="0.0 0.2 0.5 1.0 2.0" ;;
+    01_fire) keys="0.0 0.2 0.5 0.8 1.0 2.0" ;;
+    *) die "spell '$spell' is not implemented in the engine" ;;
+esac
 case "$seed" in ''|*[!0-9]*) die "--seed must be a non-negative integer" ;; esac
 case "$capture" in auto|wf-recorder|offscreen) ;; *) die "--capture must be auto, wf-recorder or offscreen" ;; esac
 out=${out:-qa/$spell}
@@ -116,7 +127,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-status() { "$ctl" status --json; }
+status() { "$ctl" status --json --spell "$spell"; }
 field() { python3 -c 'import json,sys
 v = json.load(sys.stdin)
 for k in sys.argv[1].split("."):
@@ -174,7 +185,7 @@ rm -f "$out/capture.mp4" "$out/perf_telemetry.json" "$out"/keyframes/t_*.png
 # --- warm-up cast -------------------------------------------------------------
 # Opens the audio stream (so it exists as a PipeWire node that can be
 # recorded) and gives the cold-start latency as a separate number.
-"$ctl" replay --seed "$seed" --json >"$work/warm.json" || die "warm-up replay did not cast: $(cat "$work/warm.json")"
+"$ctl" replay --spell "$spell" --seed "$seed" --json >"$work/warm.json" || die "warm-up replay did not cast: $(cat "$work/warm.json")"
 status >"$work/status_warm.json"
 sleep 2.6
 
@@ -247,7 +258,7 @@ contention >"$work/contention_before.json"
 sleeps_before=$(sleeps)
 # The graph quantum that is really in force while the cast plays.
 if command -v pw-top >/dev/null; then pw-top -b -n 7 >"$work/pwtop.txt" 2>/dev/null & pwtop_pid=$!; else pwtop_pid=""; : >"$work/pwtop.txt"; fi
-"$ctl" replay --seed "$seed" --json >"$work/replay.json" &
+"$ctl" replay --spell "$spell" --seed "$seed" --json >"$work/replay.json" &
 replay_pid=$!
 # RTPC snapshots while the gesture is being drawn and the spell plays.
 : >"$work/rtpc.jsonl"
@@ -293,7 +304,7 @@ pw-record -P '{ node.name=spell-pan-capture node.autoconnect=false }' --rate 480
 recorder=$!
 link_daemon_to spell-pan-capture
 sleep 0.2
-"$ctl" sweep --from 0.10 --to 0.90 --duration 3.2 >"$work/sweep.json" || die "the pan sweep was refused"
+"$ctl" sweep --spell "$spell" --from 0.10 --to 0.90 --duration 3.2 >"$work/sweep.json" || die "the pan sweep was refused"
 sleep 0.5
 kill -INT "$recorder" 2>/dev/null || true
 wait "$recorder" 2>/dev/null || true
@@ -314,7 +325,7 @@ while read -r port; do
         *"[spell-daemon]:output_FR") pw-link "$port" spell-inhibit-capture:input_FR || true ;;
     esac
 done < <(pw-link -o)
-"$ctl" replay --seed "$seed" --json >"$work/inhibit_replay.json" &
+"$ctl" replay --spell "$spell" --seed "$seed" --json >"$work/inhibit_replay.json" &
 replay_pid=$!
 sleep 1.35
 pause_t0=$(now)
@@ -339,17 +350,20 @@ sleep 2
 inh_cpu1=$(( $(cpu_ticks "$daemon_pid") + $(cpu_ticks "$overlay_pid") ))
 status >"$work/status_inhibited_end.json"
 refused=0
-"$ctl" replay --seed "$seed" --json >"$work/refused.json" 2>&1 || refused=1
+"$ctl" replay --spell "$spell" --seed "$seed" --json >"$work/refused.json" 2>&1 || refused=1
 "$ctl" resume >/dev/null
 sleep 0.3
 status >"$work/status_resumed.json"
 
 # --- picture --------------------------------------------------------------------
-onset=$(field cast_onset_unix <"$work/replay.json")
+# Time zero of the capture is the start of the spell's timeline: CastOnset for
+# the summon, the moment the trail ignites for the fire.
+onset=$(field timeline_start_unix <"$work/replay.json" 2>/dev/null || echo null)
+[ "$onset" != null ] || onset=$(field cast_onset_unix <"$work/replay.json")
 if [ "$capture" = wf-recorder ]; then
     offset=$(python3 -c "print(max($onset - $rec_start, 0))")
     cp "$work/desktop.mp4" "$out/capture.mp4"
-    for t in 0.0 0.2 0.5 1.0 2.0; do
+    for t in $keys; do
         ffmpeg -loglevel error -y -ss "$(python3 -c "print($offset + $t)")" -i "$out/capture.mp4" -frames:v 1 "$out/keyframes/t_${t}s.png"
     done
     mkdir -p "$work/offscreen"
@@ -358,18 +372,20 @@ else
     mkdir -p "$work/offscreen"
     mkfifo "$work/video.fifo"
     read -r hw hh < <(python3 -c 'import json,sys; h=json.load(open(sys.argv[1]))["kwin"]["hero"]; print(int(h["w"]), int(h["h"]))' "$work/status_cast.json")
-    # The video starts at CastOnset. The recorder only receives samples while
-    # the daemon's stream runs, so the recording has no usable wall-clock
-    # time base: anchor it on the cast's onset hit instead, which the mixer
-    # rendered last_onset_latency_ms after CastOnset.
+    # The video starts at the timeline's zero. The recorder only receives
+    # samples while the daemon's stream runs, so the recording has no usable
+    # wall-clock time base: anchor it on the cast's onset hit instead, which
+    # the mixer rendered last_onset_latency_ms after CastOnset (for the fire,
+    # CastOnset is the Ignition Burst, burst_at_s into the timeline).
     audio_in=()
     audio_map=()
     echo '{"aligned": false}' >"$work/audio_align.json"
-    if [ -s "$work/audio.wav" ] && python3 - "$work/audio.wav" "$work/audio_aligned.wav" "$work/status_cast.json" >"$work/audio_align.json" <<'ALIGN'
+    if [ -s "$work/audio.wav" ] && python3 - "$work/audio.wav" "$work/audio_aligned.wav" "$work/status_cast.json" "$work/replay.json" >"$work/audio_align.json" <<'ALIGN'
 import json, sys, wave
 import numpy as np
-src, dst, status = sys.argv[1:4]
+src, dst, status, replay = sys.argv[1:5]
 latency_ms = json.load(open(status))["audio"]["last_onset_latency_ms"]
+onset_at_s = json.load(open(replay)).get("burst_at_s") or 0.0
 w = wave.open(src)
 rate, n = w.getframerate(), w.getnframes()
 pcm = np.frombuffer(w.readframes(n), dtype=np.int16).reshape(-1, 2)
@@ -386,13 +402,30 @@ floor = max(float(before.max()) if len(before) else 0.0, 0.02 * peak)
 anchor = loud
 while anchor > 0 and loud - anchor < rate // 50 and level[anchor - 1] > floor:
     anchor -= 1
-lead = int(round(latency_ms * rate / 1000.0))   # samples between CastOnset and the hit
+if onset_at_s > 0:
+    # The fire's roar is already playing when the burst hits, so "first loud
+    # sample" would find the roar. The hit is the steepest rise of the 2 ms
+    # peak envelope over the 100 ms before it, looked for where the burst is
+    # due after the roar began.
+    win = rate // 500
+    env = level[:len(level) // win * win].reshape(-1, win).max(axis=1)
+    begin = int(np.argmax(env > 0.02 * peak))
+    lo, hi = begin + int((onset_at_s - 0.2) * 500), min(begin + int((onset_at_s + 0.2) * 500), len(env))
+    if hi - lo < 10:
+        print(json.dumps({"aligned": False, "error": "the recording ends before the burst"}))
+        sys.exit(1)
+    rise = [env[i] / max(float(env[max(i - 50, 0):max(i - 1, 1)].max()), 0.02 * peak) for i in range(lo, hi)]
+    w = lo + int(np.argmax(rise))
+    prior = max(float(env[max(w - 50, 0):max(w - 1, 1)].max()), 0.02 * peak)
+    seg = level[w * win:(w + 1) * win]
+    anchor = w * win + int(np.argmax(seg > prior)) if (seg > prior).any() else w * win
+lead = int(round((onset_at_s + latency_ms / 1000.0) * rate))   # samples between timeline zero and the hit
 start = anchor - lead
 out = pcm[start:] if start >= 0 else np.concatenate([np.zeros((-start, 2), np.int16), pcm])
 with wave.open(dst, "w") as o:
     o.setnchannels(2); o.setsampwidth(2); o.setframerate(rate); o.writeframes(out.tobytes())
 print(json.dumps({"aligned": True, "onset_hit_at_recording_s": round(anchor / rate, 4), "recording_s": round(n / rate, 3),
-                  "onset_latency_ms": latency_ms, "recording_peak_dbfs": round(20 * float(np.log10(peak)), 1),
+                  "onset_latency_ms": latency_ms, "cast_onset_at_timeline_s": round(onset_at_s, 4), "recording_peak_dbfs": round(20 * float(np.log10(peak)), 1),
                   "aligned_audio_s": round(len(out) / rate, 3)}))
 ALIGN
     then
@@ -404,18 +437,24 @@ ALIGN
     ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba -s "${hw}x${hh}" -r 120 -i "$work/video.fifo" "${audio_in[@]}" \
         -c:v libx264 -preset medium -crf 15 -pix_fmt yuv420p "${audio_map[@]}" -movflags +faststart "$out/capture.mp4" 2>"$work/encoder.log" &
     encoder=$!
-    "$bin/spell-overlay" --assets "$repo/assets" --offscreen "$work/offscreen" --size "${hw}x${hh}" --seed "$seed" --raw-video "$work/video.fifo" >/dev/null \
+    # The offscreen picture has no desktop in it. For the fire, one stand-in
+    # window rect beside the end of the sweep shows the rim light and the
+    # fluid collision (64 % .. 94 % of the width, 18 % .. 73 % of the height).
+    off_args=(--spell "$spell")
+    [ "$spell" != 01_fire ] || off_args+=(--rects "$((hw * 64 / 100)),$((hh * 18 / 100)),$((hw * 30 / 100)),$((hh * 55 / 100))")
+    "$bin/spell-overlay" --assets "$repo/assets" --offscreen "$work/offscreen" --size "${hw}x${hh}" --seed "$seed" "${off_args[@]}" --raw-video "$work/video.fifo" >/dev/null \
         || die "offscreen render failed: $(tail -n 5 "$work/encoder.log")"
     wait "$encoder" || die "ffmpeg could not encode capture.mp4"
-    for t in 0.0 0.2 0.5 1.0 2.0; do
+    for t in $keys; do
         ffmpeg -loglevel error -y -i "$work/offscreen/t_${t}s.ppm" "$out/keyframes/t_${t}s.png"
     done
 fi
 
 # --- report ---------------------------------------------------------------------
-python3 - "$work" "$out" "$capture" "$seed" "$spell" "$cork_ms" "$refused" "$idle_cpu0" "$idle_cpu1" "$inh_cpu0" "$inh_cpu1" "$rec_start" "$gpu_idle_max" "$lock_waited" "$blender_running" <<'PY'
+python3 - "$work" "$out" "$capture" "$seed" "$spell" "$cork_ms" "$refused" "$idle_cpu0" "$idle_cpu1" "$inh_cpu0" "$inh_cpu1" "$rec_start" "$gpu_idle_max" "$lock_waited" "$blender_running" "$keys" <<'PY'
 import array, json, math, os, subprocess, sys, datetime, wave
 gpu_idle_max, lock_waited, blender_running = sys.argv[13:16]
+keys = [float(k) for k in sys.argv[16].split()]
 
 work, out, capture, seed, spell, cork_ms, refused, idle0, idle1, inh0, inh1, rec_start = sys.argv[1:13]
 load = lambda name: json.load(open(os.path.join(work, name)))
@@ -426,13 +465,16 @@ ov, ov_inh = load("overlay.json"), load("overlay_inhibited.json")
 off = load("offscreen/offscreen.json")
 tick = os.sysconf("SC_CLK_TCK")
 stroke0 = replay["cast_onset_unix"] - (replay["cast_onset_ns"] - replay["stroke_start_ns"]) * 1e-9
+fire = spell == "01_fire"
+# Where CastOnset sits on the spell's timeline (the fire's is the Ignition Burst).
+onset_at = replay.get("burst_at_s") or 0.0
 
 snaps = []
 for line in open(os.path.join(work, "rtpc.jsonl")):
     row = json.loads(line)
     st = row["status"]
     snaps.append({
-        "t_rel_cast_s": round(row["unix"] - replay["cast_onset_unix"], 3),
+        "t_timeline_s": round(row["unix"] - replay["cast_onset_unix"] + onset_at, 3),
         "pointer_x_norm": round(st["pointer_px"][0] / s_cast["kwin"]["hero"]["w"], 4),
         "voices": st["voices"],
         **{k: (round(v, 4) if isinstance(v, float) else v) for k, v in st["rtpc"].items()},
@@ -488,7 +530,7 @@ engine_peak = s_inh["audio"].get("last_inhibit_fade_peak")
 fade_ok = bool(engine_fade and 45.0 <= engine_fade <= 55.0 and engine_peak and engine_peak > 0.001 and fade is not None and fade["silent_after_fade"])
 
 inhibitor = {
-    "method": "spell-ctl pause 1.35 s after starting a replay (mid-cast), observed for 2 s, then resume",
+    "method": "spell-ctl pause 1.35 s after starting a replay (mid-spell), observed for 2 s, then resume",
     "inhibited": s_inh["inhibited"],
     "reasons": s_inh["reasons"],
     "poll": s_inh["poll"],
@@ -531,20 +573,31 @@ def muxed_audio():
     if peak < 300:
         return dict(align, **{"pass": False, "error": "capture.mp4 audio is silent"})
     hit = next(i for i, v in enumerate(level) if v >= 0.25 * peak)
+    if fire:
+        # Same detector as the alignment: the steepest 2 ms rise where the burst is due.
+        win = 96
+        env = [max(level[i:i + win]) for i in range(0, len(level) - win, win)]
+        lo, hi = int((onset_at - 0.2) * 500), min(int((onset_at + 0.2) * 500), len(env))
+        prior = lambda i: max(max(env[max(i - 50, 0):max(i - 1, 1)]), 0.02 * peak)
+        w = max(range(lo, hi), key=lambda i: env[i] / prior(i))
+        hit = next((i for i in range(w * win, (w + 1) * win) if level[i] > prior(w)), w * win)
     def dbfs(t0, t1):
         seg = level[int(t0 * 48000):int(t1 * 48000)]
         return round(20 * math.log10(max(max(seg) if seg else 0, 1) / 32768.0), 1)
     r = dict(align)
     r.update({
-        "method": "the recording of spell-daemon's stream is cut so that its onset hit lands onset_latency_ms after file time 0 (= CastOnset, the first video frame); "
-                  "verified by decoding capture.mp4",
+        "method": "the recording of spell-daemon's stream is cut so that its onset hit lands cast_onset_at_timeline_s + onset_latency_ms after file time 0 "
+                  "(= the timeline's zero, the first video frame); verified by decoding capture.mp4",
         "muxed_onset_hit_at_s": round(hit / 48000.0, 4),
-        "expected_onset_hit_at_s": round(align["onset_latency_ms"] / 1000.0, 4),
-        "muxed_peak_dbfs_by_window": {"0.0-0.3s": dbfs(0.0, 0.3), "0.9-1.1s": dbfs(0.9, 1.1), "1.5-1.9s": dbfs(1.5, 1.9), "2.05-2.3s": dbfs(2.05, 2.3)},
+        "expected_onset_hit_at_s": round(onset_at + align["onset_latency_ms"] / 1000.0, 4),
+        "muxed_peak_dbfs_by_window": {"0.0-0.3s": dbfs(0.0, 0.3), "0.3-0.6s": dbfs(0.3, 0.6), "0.9-1.1s": dbfs(0.9, 1.1), "1.5-1.9s": dbfs(1.5, 1.9), "2.05-2.3s": dbfs(2.05, 2.3)},
     })
     # AAC adds a little pre-echo and the decoder may shift by a frame: allow 25 ms.
     w = r["muxed_peak_dbfs_by_window"]
     r["pass"] = bool(abs(r["muxed_onset_hit_at_s"] - r["expected_onset_hit_at_s"]) <= 0.025 and w["0.9-1.1s"] > -50 and w["1.5-1.9s"] > -70 and w["2.05-2.3s"] < -60)
+    if fire:
+        # The roar is there before the burst (the trail is being channelled).
+        r["pass"] = bool(r["pass"] and w["0.3-0.6s"] > -50)
     return r
 
 mux = muxed_audio()
@@ -596,8 +649,9 @@ def pan_loop():
     end_rl = tail[1] - tail[0]
     r = {
         "file": "pan_loop_verify.wav",
-        "what": "spell-ctl sweep: pointer moved in a straight line (eased in and out) from 10 % to 90 % of the hero output's width in 3.2 s with the trace bed (loop_bed.wav) held; "
-                "recorded from spell-daemon's own PipeWire stream. Levels are measured inside the sweep only; the file runs on a little past it.",
+        "what": "spell-ctl sweep: pointer moved in a straight line (eased in and out) from 10 % to 90 % of the hero output's width in 3.2 s with "
+                + ("the fire stance chord held, so the flame roar (loop_bed.wav) is channelled throughout; " if fire else "the trace bed (loop_bed.wav) held; ") +
+"recorded from spell-daemon's own PipeWire stream. Levels are measured inside the sweep only; the file runs on a little past it.",
         "sustained_s": round((b - a) / rate, 3),
         "bed_loop_wraps_during_sweep": sweep.get("bed_wraps"),
         "bed_loop_length_s": 2.4,
@@ -690,11 +744,19 @@ checks = {
     "inhibitor_self_test": inhibitor["pass"],
     "replay_cast": bool(replay["cast"]),
 }
+ov_fire = ov.get("fire") or {}
+if fire:
+    # SPEC 01 section 3: the burst lands at 0.70 s and everything is gone by 2.00 s.
+    checks["burst_at_0.70s"] = replay.get("burst_at_s") is not None and abs(replay["burst_at_s"] - 0.70) <= 0.02
+    budgets["burst_at_s"] = "0.70 +- 0.02"
+    if off.get("idle_at_s") is not None:
+        checks["idle_by_2.00s"] = off["idle_at_s"] <= 2.0
+        budgets["idle_by_s"] = 2.0
 report = {
     "spell": spell,
     "seed": int(seed),
     "generated_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "asset_tier": {"visual": ov["asset_tier"], "audio": s_cast["audio"]["tier"]},
+    "asset_tier": {"visual": ov_fire.get("asset_tier") if fire else ov["asset_tier"], "audio": s_cast["audio"]["tier"]},
     "gpu": ov["gpu"],
     "system_contention_before_cast": load("contention_before.json"),
     "gpu_courtesy_lock": {"file": "/tmp/elemental-spells-gpu.lock", "held_for_whole_run": True, "waited_s": int(lock_waited),
@@ -717,7 +779,9 @@ report = {
         "frame_interval_ms": ov["frame_interval_ms"],
         "swapchain": ov.get("last_swapchain"),
         "wake_ms": ov["last_wake_ms"],
-        "cast_onset_to_first_frame_ms": ov["last_cast_onset_to_first_frame_ms"],
+        "cast_onset_to_first_frame_ms": ov_fire.get("last_burst_onset_to_first_frame_ms") if fire else ov["last_cast_onset_to_first_frame_ms"],
+        **({"trail_ignition_to_first_frame_ms": ov_fire.get("last_trail_onset_to_first_frame_ms"),
+            "trail_ignition_note": "includes waking the overlay: the layer surface and swapchain are created when the trail ignites"} if fire else {}),
         "idle": {
             "gpu_frame_ms": 0.0,
             "state": ov["state"],
@@ -748,7 +812,17 @@ report = {
         "pan_loop_verify": pan,
         "rtpc_snapshots": snaps,
     },
-    "gesture": {
+    "gesture": ({
+        "what": "S-curve channelling sweep with the fire stance chord (BTN_EXTRA) held, 0.00-0.65 s, then a whip-flick whose reversal sets off the Ignition Burst",
+        "samples": replay["samples"],
+        "rate_hz": replay["rate_hz"],
+        "trail_ignited_at_stroke_s": round((replay["timeline_start_ns"] - replay["stroke_start_ns"]) * 1e-9, 4),
+        "burst_at_timeline_s": round(replay["burst_at_s"], 4),
+        "burst_origin_px": [round(v, 1) for v in replay["burst_origin_px"]],
+        "path_apex_px": [round(v, 1) for v in replay["path_apex_px"]],
+        "events": [{"timeline": e["timeline"], "phase": e["phase"], "t_s": round(e["t_rel_sec"], 4), "origin_px": [round(v, 1) for v in e["origin_px"]]} for e in replay["events"]],
+        "burst_time_delta_vs_warmup_ms": round((replay["burst_at_s"] - warm["burst_at_s"]) * 1e3, 3),
+    } if fire else {
         "samples": replay["samples"],
         "rate_hz": replay["rate_hz"],
         "centre_px": replay["centre_px"],
@@ -756,7 +830,7 @@ report = {
         "cast_at_stroke_s": round(replay["cast_onset_unix"] - stroke0, 4),
         "events": [{"phase": e["phase"], "t_rel_s": round(e["t_rel_sec"], 4), "confidence": round(e["confidence"], 4), "origin_px": [round(v, 1) for v in e["origin_px"]]} for e in replay["events"]],
         "cast_time_delta_vs_warmup_cast_ms": round(((replay["cast_onset_ns"] - replay["stroke_start_ns"]) - (warm["cast_onset_ns"] - warm["stroke_start_ns"])) * 1e-6, 3),
-    },
+    }),
     "kwin_summon_effect_version": s_cast["kwin"]["summon_effect_version"],
     "inhibitor_self_test": inhibitor,
     "capture": {
@@ -764,13 +838,15 @@ report = {
         "file": "capture.mp4",
         "streams": probe(os.path.join(out, "capture.mp4")),
         "audio_alignment": mux,
-        "keyframes_s": [0.0, 0.2, 0.5, 1.0, 2.0],
+        "keyframes_s": keys,
+        "timeline_zero": "the trail ignites (first Sustain event)" if fire else "CastOnset",
         "note": (
             "Desktop recording of the hero output." if capture == "wf-recorder" else
             "Not a desktop recording: the compositor has no wlr-screencopy, so wf-recorder cannot run. The picture is the overlay alone, "
             "rendered offscreen over black through the SDR path at a fixed 120 Hz step for the same seed; windows, the Konsole summon and HDR "
             "are not in it. The audio is what spell-daemon played during the live replay, recorded from its own PipeWire stream and anchored "
-            "on its onset hit (see audio_alignment); what sounded before CastOnset is not in the file."
+            "on its onset hit (see audio_alignment)" + ("; the window whose border catches the rim light is a stand-in rect given to the renderer "
+            "(offscreen_render.window_rects_px), drawn by nothing, so only its lit border shows." if fire else "; what sounded before CastOnset is not in the file.")
         ),
         "offscreen_render": off or None,
     },

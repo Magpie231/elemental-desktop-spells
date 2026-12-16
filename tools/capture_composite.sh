@@ -3,11 +3,12 @@
 # real Konsole and audio, on one clock.
 #
 #   tools/capture_composite.sh [--spell 00_konsole_summon] [--seed 4201]
-#       [--out-dir qa/00_konsole_summon] [--plugin PATH/elemental_summon.so]
+#   tools/capture_composite.sh --spell 01_fire [--seed 4301]
+#       [--out-dir qa/<spell>] [--plugin PATH/elemental_summon.so]
 #       [--size 1920x1080]
 #
 # Writes  <out-dir>/capture_composite.mp4
-#         <out-dir>/keyframes/comp_t_{0.0,0.2,0.5,1.0,2.0}s.png
+#         <out-dir>/keyframes/comp_t_<T>s.png   (the spell's keyframe times)
 # and puts its timing report under "composite_capture" in
 # <out-dir>/perf_telemetry.json (creating the file if needed).
 #
@@ -26,7 +27,7 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 spell=00_konsole_summon
-seed=4201
+seed=""
 out=""
 plugin=""
 size=1920x1080
@@ -44,9 +45,16 @@ while [ $# -gt 0 ]; do
         *) die "unknown argument: $1" ;;
     esac
 done
-case "$seed" in ''|*[!0-9]*) die "--seed must be a non-negative integer" ;; esac
 case "$size" in *x*) width=${size%x*}; height=${size#*x} ;; *) die "--size must be WxH" ;; esac
-[ "$spell" = 00_konsole_summon ] || die "only 00_konsole_summon is implemented in the engine"
+# The neighbouring window: right of where the Konsole appears for the summon;
+# beside the end of the flame sweep for the fire (the same place, in
+# proportion, as the stand-in rect of tools/replay_gesture.sh).
+case "$spell" in
+    00_konsole_summon) seed=${seed:-4201}; nb_x=$((width / 2 + 220)); nb_y=200; nb_w=460; nb_h=680 ;;
+    01_fire) seed=${seed:-4301}; nb_x=$((width * 64 / 100)); nb_y=$((height * 18 / 100)); nb_w=$((width * 30 / 100)); nb_h=$((height * 55 / 100)) ;;
+    *) die "spell '$spell' is not implemented in the engine" ;;
+esac
+case "$seed" in ''|*[!0-9]*) die "--seed must be a non-negative integer" ;; esac
 out=${out:-qa/$spell}
 case "$out" in /*) ;; *) out="$repo/$out" ;; esac
 bin="$repo/engine/target/release"
@@ -107,9 +115,9 @@ skiptaskbarrule=2
 Description=QA neighbour
 wmclass=org.elementalspells.QaNeighbor
 wmclassmatch=1
-position=$((width / 2 + 220)),200
+position=$nb_x,$nb_y
 positionrule=2
-size=460,680
+size=$nb_w,$nb_h
 sizerule=2
 RULES
 
@@ -130,7 +138,7 @@ env -u WAYLAND_DISPLAY -u DISPLAY \
     KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 \
     timeout 150 dbus-run-session -- kwin_wayland --virtual --width "$width" --height "$height" \
         --no-lockscreen --no-global-shortcuts --socket wayland-spell-composite --exit-with-session \
-        "$(command -v python3) $repo/tools/composite_capture.py drive $work/take $repo $seed $width $height" \
+        "$(command -v python3) $repo/tools/composite_capture.py drive $work/take $repo $seed $width $height $spell" \
     >"$work/kwin.log" 2>&1 </dev/null || true
 if [ ! -f "$work/take/drive.json" ]; then
     grep -h "composite capture:" "$work/kwin.log" >&2 || tail -n 15 "$work/kwin.log" >&2
@@ -141,7 +149,7 @@ fi
 
 mkdir -p "$out/keyframes"
 rc=0
-python3 "$repo/tools/composite_capture.py" assemble "$work/take" "$out" 60 || rc=$?
+python3 "$repo/tools/composite_capture.py" assemble "$work/take" "$out" 60 "$spell" || rc=$?
 [ -f "$work/take/composite_report.json" ] || exit "${rc:-1}"
 python3 - "$work/take/composite_report.json" "$out/perf_telemetry.json" <<'PY'
 import json, os, sys
