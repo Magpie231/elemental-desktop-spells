@@ -38,6 +38,7 @@ struct Args {
     hero: String,
     assets: PathBuf,
     hdr: Option<bool>,
+    direct_sdr: bool,
     peak_nits: f32,
     sdr_white_nits: f32,
     offscreen: Option<PathBuf>,
@@ -53,7 +54,7 @@ fn usage() -> ! {
          \x20 --legacy               archived Vulkan rift renderer (also used by --offscreen)\n\
          \x20 --hero NAME            hero output (default DP-1)\n\
          \x20 --assets DIR           spell assets directory (default: $SPELL_ASSETS or ./assets)\n\
-         \x20 --hdr auto|on|off      scRGB FP16 swapchain when offered (default auto)\n\
+         \x20 --hdr auto|on|sdr|off  prefer scRGB, force Vulkan SDR or use shared memory\n\
          \x20 --peak-nits N          display peak for the highlight shoulder (default 1000)\n\
          \x20 --sdr-white-nits N     reference white (default 203)\n\
          \x20 --offscreen DIR        no window: render one cast at a fixed 120 Hz step, write\n\
@@ -71,6 +72,7 @@ fn parse_args() -> Args {
         hero: "DP-1".into(),
         assets: std::env::var_os("SPELL_ASSETS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("assets")),
         hdr: None,
+        direct_sdr: false,
         peak_nits: 1000.0,
         sdr_white_nits: 203.0,
         offscreen: None,
@@ -87,10 +89,12 @@ fn parse_args() -> Args {
             "--hero" => a.hero = val(),
             "--assets" => a.assets = PathBuf::from(val()),
             "--hdr" => {
-                a.hdr = match val().as_str() {
+                let choice = val();
+                a.direct_sdr = choice == "sdr";
+                a.hdr = match choice.as_str() {
                     "auto" => None,
                     "on" => Some(true),
-                    "off" => Some(false),
+                    "off" | "sdr" => Some(false),
                     _ => usage(),
                 }
             }

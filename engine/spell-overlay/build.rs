@@ -52,11 +52,22 @@ fn main() {
 fn assembly(out: &Path) {
     use std::process::Command;
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../blender_pipeline/pyre_asm");
+    let shaders = source.join("solar");
+    println!("cargo:rerun-if-changed={}", shaders.display());
+    assert!(Command::new("python3")
+        .arg(shaders.join("compile.py"))
+        .arg(out.join("solar_spv.hpp"))
+        .status()
+        .expect("assemble Solar shaders")
+        .success());
     let mut archive = Command::new("ar");
     archive.arg("crs").arg(out.join("libelemental.a"));
     println!("cargo:rerun-if-changed={}", source.join("pyre.hpp").display());
     for file in [
         "bridge.cpp",
+        "solar/source.cpp",
+        "solar/transport.S",
+        "solar/renderer.cpp",
         "wheel.cpp",
         "wheel.S",
         "pyre.cpp",
@@ -67,10 +78,11 @@ fn assembly(out: &Path) {
         "elements.S",
     ] {
         let input = source.join(file);
-        let object = out.join(format!("{file}.o"));
+        let object = out.join(format!("{}.o", file.replace('/', "_")));
         println!("cargo:rerun-if-changed={}", input.display());
         let mut compiler = Command::new("g++");
         compiler.args(["-O3", "-std=c++20", "-ffast-math", "-fopenmp", "-fPIC"]);
+        compiler.arg("-I").arg(out);
         if file == "pyre.cpp" {
             compiler.arg("-march=x86-64-v3");
         }
@@ -79,7 +91,7 @@ fn assembly(out: &Path) {
     }
     assert!(archive.status().unwrap().success());
     println!("cargo:rustc-link-search=native={}", out.display());
-    for lib in ["static=elemental", "stdc++", "gomp"] {
+    for lib in ["static=elemental", "stdc++", "gomp", "dl"] {
         println!("cargo:rustc-link-lib={lib}");
     }
 }

@@ -1,0 +1,12 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+layout(binding = 5, rgba16f) writeonly uniform image3D atlas;
+// A periodic 128^3 lattice. Hardware trilinear reconstruction is shared by
+// transport, particle steering, material normals and the optical depth march.
+void main() {
+    uvec3 p = gl_GlobalInvocationID;
+    uint id = p.x + 128u * (p.y + 128u * p.z);
+    vec4 n = vec4(rand(id), rand(id + 2097152u), rand(id + 4194304u), rand(id + 6291456u));
+    imageStore(atlas, ivec3(p), 2. * n - 1.);
+}

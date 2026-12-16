@@ -1,0 +1,291 @@
+#version 450
+#include "canvas.glsl"
+#include "shock.glsl"
+
+// Nonlinear thermal spectrum. The red edge stays saturated, the yellow region
+// remains narrow, and only the hottest fuel reaches a near-white continuum.
+vec3 blackbody(float heat) {
+    float q = heat * heat;
+    return vec3(1.86 * q, .183 * q * q, .0063 * q * q * q) + vec3(.085, .001, .0001) * heat;
+}
+const vec3 gold = vec3(1., .34, .039), red = vec3(1., .053, .003);
+const vec3 straw = vec3(1., .61, .18);
+// Reaction fronts are thin folds, pulled upward through the hot, fuel-rich
+// boundary of the cloud. A slower eddy scale feeds several strands per fold.
+vec4 tongues(vec2 q, vec2 v, float scale, float gas, float fog, float spice, float flame) {
+    if (scale < .009) return vec4(0.);
+    float rise = cue.body[1].y;
+    vec2 g = (q - v * .54) / (.47 + .53 * scale);
+    float cut = fall(317. + 47. * rise, 533. + 49. * rise, abs(g.x)) * fall(125., 222., g.y) *
+                ramp(-437., -217., g.y);
+    float veil = sat(.23 + gas * .8 + fog);
+    if (cut <= .001) return vec4(0.);
+    float t = tick;
+    float z = t * .020;
+    vec2 p = vec2(g.x * .014, g.y * .008);
+    vec4 eddy = noise3(p + vec2(.26 * sin(.017 * t), .041 * t), z);
+    vec2 st = g;
+    st.x += .069 * g.y * sin(g.x * .021 + t * .033) + 35. * eddy.x + 16. * eddy.w;
+    st.y += 31. * eddy.y + 8. * spice;
+    vec2 seed0 = vec2(st.x * .018, (st.y + 6.32 * t) * .009);
+    vec4 fold = noise3(seed0, z);
+    float roll = folds(vec2(.051 * st.x, .019 * (st.y + 5. * t)) + .9 * fold.zx, z * 1.37);
+    float filaments =
+        folds(vec2(.112 * st.x, .039 * (st.y + 5.7 * t)) + 1.4 * fold.yz + .92 * roll, z * 1.56);
+    float wave1 = sin(st.x * .039 - .11 * t + 1.63 * eddy.z);
+    float h = 33. - g.y + 50. * eddy.y + 19. * wave1 + 25. * sq(g.x * .0026);
+    float wick = sat(.48 + .67 * fold.w + .48 * eddy.z + .37 * roll);
+    float root = sat(.76 + .28 * roll + .51 * filaments + .43 * fold.y);
+    float gate =
+        ramp(-107., -6., h) * fall(41. + rise * 18. + 86. * wick, 261. + 50. * rise + 66. * wick, h);
+    float temp = .42 * fold.x + .26 * eddy.w + .27 * roll + .187 * filaments + .095 * flame + .14 * wave1;
+    // Vary the local fuel/oxygen ratio with altitude. Keep the narrow
+    // yellow zone intermittent, surrounded by a much wider crimson skirt.
+    float front =
+        temp + .318 - .00344 * max(0., h) - .32 * (1. - gate) - .29 * (1. - veil) + .18 * (wick - .5);
+    float core = sat(.31 + 1.23 * temp - .12 * (1. - root));
+    float plume = ramp(-.03, .48, front) * (.1 + .9 * core) * (.36 + .64 * root);
+    float edge0 = bell((front - .12) / .064) * (.17 + .66 * core);
+    float stripe = bell((front - .26) / .039) * (.17 + .56 * core);
+    float clarity = sat(.72 + .42 * spice + .26 * filaments + .27 * roll);
+    float weight = cut * gate * scale * veil * (.57 + .57 * clarity);
+    float ignition = .043 + .71 * core + .17 * filaments + .09 * roll + .13 * root - .19 * sat(h * .008);
+    vec3 hot = mix(vec3(.87, .018, .00031), vec3(2.5, .87, .049), sat(ignition * ignition));
+    float spur = bell((front - .46) / .027) * ramp(.51, .99, root) * ramp(.31, .98, wick);
+    vec3 col = hot * (plume + .31 * edge0) + gold * .69 * stripe * clarity + straw * 2.17 * spur +
+               .029 * red * gate;
+    float alpha = sat(plume + .32 * edge0) * weight;
+    return vec4(col * weight, alpha);
+}
+
+// The hottest disc illuminates cooler, rising layers through gaps between
+// the flame roots. Integrate in angular space to keep shadows radial, with
+// a slowly widening footprint in the penumbra.
+vec3 shafts(vec2 h, float R, float mist, float billow, float t) {
+    float r = length(h);
+    vec2 n = safeUnit(h);
+    float extent = ramp(1.06, 1.43, r / R) * fall(260., 561., r) * ramp(-.51, .33, -n.y);
+    if (extent <= 0.) return vec3(0.);
+    float angle1 = .013 * sin(t * .038) + .006 * billow;
+    vec2 view = turn(n, angle1);
+    vec4 plume = noise3(view * 16. + vec2(0., t * .031), t * .012);
+    vec4 curl = noise3(view * 73. + 3.7 * plume.zw, t * .023);
+    float coarse = sat(.48 + .67 * plume.y + .24 * curl.y + .19 * curl.x);
+    float fine = noise3(view * 194. + plume.xy * 4., t * .019).y;
+    float shadow = 0.;
+    for (int i = 0; i < 4; i++) {
+        float k = float(i);
+        vec2 u = view + normal(view) * (.02 * cos(k * 2.47));
+        vec4 s = field(center + u * (R * (1.12 + .37 * k)));
+        shadow += max(0., s.w - .29 * s.z) * (.74 - .12 * k);
+    }
+    float clarity = exp2(-shadow * .91);
+    float beam = sq(coarse) * (.42 + .36 * curl.w + .29 * fine);
+    float scatter = (.11 + .71 * beam) * (.38 + .59 * mist + .28 * billow);
+    return vec3(1., .39, .064) * scatter * extent * clarity * edge((r - R) / 172.);
+}
+
+vec4 paint(vec2 p) {
+    float t = tick;
+    float a = max(age, 0.);
+    float z = .024 * t;
+    float charge = energy * fall(0., 22., a) * (age < 0. ? fall(0., 14., -cue.phase.w) : 1.);
+    float flare = age >= 0. ? fall(1., 20., a) : 0.;
+    float flash = age >= 0. ? fall(0., 8., a) : 0.;
+    vec2 q = p - center;
+    float r = length(q);
+    vec2 d = safeUnit(q);
+    float theta = polar(q);
+    float rho = wave(a);
+    float front = age < 0. ? 0. : ramp(0., 4., a) * fall(13., 48., a);
+    float bang = age < 0. ? 0. : fall(17., 45., a);
+    vec4 turbulent = noise3(.012 * (p + vec2(-.7 * t, 2.2 * t)), z);
+    vec4 detail = noise3(.044 * (p + vec2(t, 4. * t)) + turbulent.xy, z * 1.52);
+    float shock = r - rho;
+    float refract = front * (19. * bell(shock / 28.) - 8. * bell((shock + 44.) / 54.));
+    vec2 lens = p - d * refract;
+    vec4 air = field(lens);
+    vec2 bend = (4.5 * turbulent.yz + 1.32 * detail.wz) * (.43 + sat(air.z + air.w) + charge * .55);
+    vec2 source = lens + bend;
+    vec4 gas = field(source);
+    vec4 volume = litSmoke(source);
+    vec2 vel = gas.xy;
+    float scatter = charge + flare;
+    float after = age < 0. ? 0. : ramp(14., 33., a) * fall(43., 97., a);
+    if (volume.w < .0001 && gas.z + gas.w < .001 && air.z + air.w < .001 && scatter < .001 &&
+        front < .001 && after < .001 && bang < .001)
+        return vec4(0.);
+
+    // Multiple moving sheets of extinction. Sample the shadow column toward
+    // the hot point, then integrate emission back to front with Beer attenuation.
+    vec2 fireUV = source + vec2(.14 * t, t * 3.3) - vel * .58;
+    float large = folds(fireUV * .017 + 1.14 * turbulent.yz, z * .75);
+    float grain = folds(fireUV * .097 + detail.zw * .6, 2. * z);
+    float cloud = sat(.71 + .3 * large + .18 * grain);
+    float fuel =
+        max(0., gas.z * (.81 + .26 * large + .17 * grain + .13 * detail.y) + .17 * large * sat(gas.z * 4.));
+    vec2 light = center - vec2(0, 23. * charge);
+    vec2 toLight = light - source;
+    float rayLen = min(193., length(toLight));
+    vec2 ray = safeUnit(toLight) * rayLen;
+    vec4 m1 = field(source + .052 * ray);
+    vec4 m2 = field(source + .157 * ray);
+    vec4 m3 = field(source + .348 * ray);
+    vec4 m4 = field(source + .67 * ray);
+    float shadow = exp2(-(.34 * m1.w + .54 * m2.w + .67 * m3.w + .85 * m4.w));
+    float incident = (m1.z * .52 + .32 * m2.z + .12 * m3.z + .06 * m4.z);
+    float soot = gas.w * cloud;
+    float tau = 1. - exp2(-2.22 * soot);
+    float rim = sat(.34 + (gas.w - m1.w) * 1.45 + .39 * detail.w + .17 * grain);
+    float attenuation = edge(r / (107. + 95. * charge));
+    vec3 smoke = vec3(.014, .015, .022) * (.45 + 1.5 * rim);
+    smoke +=
+        shadow * (.12 * red * incident * incident + mix(red, gold, attenuation) * attenuation *
+                                                        (charge * 3.7 + 2.8 * flare) * (.23 + 1.9 * rim));
+    float fine = gas.z + .32 * m1.z;
+    vec3 c = smoke * tau;
+    c += blackbody(min(3.25, fuel)) * (1. - .6 * tau) * (1. - .42 * charge);
+    c += red * .042 * fine * sat(.6 + large);
+    float alpha = tau;
+    // Look through a shallow participating volume. Each slice has a different
+    // turbulent path length. Light from behind the soot is attenuated before
+    // the next sample and the lit edges are allowed to scatter back out.
+    if (cue.body[3].w < 1. && soot > .008 && (charge + bang) > .0) {
+        vec3 airlight = vec3(0.);
+        float visibility = 1.;
+        vec3 uvw = vec3(fireUV * .018 + 1.2 * turbulent.xy, z);
+        for (int i = 0; i < 6; i++) {
+            float k = float(i) / 5.;
+            vec3 loc = uvw + vec3(ray * .0015 * k, 2.4 * k);
+            vec4 l = lattice(loc);
+            float sigma =
+                soot * sat(.39 + .64 * l.x + .37 * lattice(2.47 * loc + .45 * l.yzw).y + .21 * large);
+            float depth = 1. - exp2(-sigma * .52);
+            float occ = sat(.54 + .71 * (l.x - lattice(loc + vec3(ray * .003, .44)).x));
+            vec3 sourceLight = mix(red, gold, occ) * attenuation * (.095 + 1.55 * occ * occ) * shadow;
+            airlight += visibility * depth * sourceLight;
+            visibility *= 1. - depth;
+        }
+        c = mix(c, c * visibility + airlight, .86 * sat(charge + bang));
+        alpha = max(alpha, 1. - visibility);
+    }
+
+    if (cue.body[3].w > 0.) {
+        float fog = volume.a * sat(.82 + .24 * large + .13 * grain);
+        float horizon = ramp(32., 241., -q.y) * ramp(.017, .71, fog);
+        float soot0 = sat(.59 + .52 * large + .31 * grain + .28 * detail.y);
+        float shadow0 = horizon * (.23 + .51 * soot0);
+        // Above the combustion zone the transported smoke takes over from
+        // the flat fuel sheet. Transfer both radiance and desktop coverage
+        // before adding the much sharper hollow sockets and rim light.
+        float canopy = charge * ramp(27., 129., -q.y + 24. * turbulent.y + 12. * detail.z);
+        float rimHeat = sat(.72 + .31 * large + .22 * grain + .35 * detail.x + .62 * turbulent.z);
+        vec3 diffused = volume.rgb * (.093 + .074 * grain) + red * .123 * volume.a * rimHeat;
+        c = mix(c, diffused, canopy);
+        alpha = mix(alpha, volume.a * .96, .77 * canopy);
+        c = c * (1. - .63 * fog) + volume.rgb * sat(.37 + .27 * large + .15 * grain);
+        c = c * (1. - shadow0) + vec3(.018, .004, .011) * shadow0;
+        c += gold * .16 * max(0., gas.w - m1.w) * sq(rim) * horizon * charge * (1. - .95 * canopy);
+        alpha = max(alpha, .91 * fog);
+    }
+    float cleave = age < 0. ? 1. : ramp(-84., 8., shock);
+    vec4 sheet = tongues(lens - center, vel, charge * cleave, gas.z, volume.a, large, grain);
+    c = c * (1. - .56 * sheet.a) + sheet.rgb * (.6 + .387 * cue.body[1].y);
+    alpha = max(alpha, sheet.a);
+    vec4 spirit = spectre(lens + .39 * bend);
+    float opacity = spirit.a * (.84 + .15 * cloud);
+    vec3 ether = spirit.rgb * (.69 + .39 * large + .26 * grain);
+
+    if (scatter > .0) {
+        // A moving photosphere rises above a ragged bank of darker gas. A
+        // thin chromosphere and magnetically arched prominences surround it.
+        float R = 10. + (74. + 13. * cue.body[1].y) * charge + 22. * flare;
+        vec2 h = p - light;
+        float radius = length(h);
+        float u = radius / R;
+        float horizon = h.y - (-.18 + .87 * charge) * R - (turbulent.w * 15. + 4. * grain);
+        float sunMask = fall(-.31 * R, .22 * R, horizon);
+        vec2 uv = h / R;
+        float depth = sqrt(max(0., 1. - u * u));
+        float disk = fall(-2., 1., radius - R + 1.3 * grain);
+        float atmosphere = exp2(-abs(radius - R) * .073);
+        vec3 glow = straw * atmosphere * (1.4 + .69 * grain);
+        // Only the chromosphere and the nearby loops need the local texture.
+        // Keep coverage conservative for a ten-pixel ignition and a full sun.
+        if (radius < 1.54 * R + 16.) {
+            float prominence = folds(vec2(uv.x + depth * .73, uv.y - depth * .41) * 5. + turbulent.yz, z);
+            float arcD = radius - R * (1.17 + .13 * sin(theta * 6. + z * 1.2) +
+                                       .08 * sin(theta * 13. - z * .8) + .071 * large);
+            glow += gold * .87 * line(arcD, 1.87 + 1.1 * cloud) * sat(.55 + .39 * prominence);
+            if (disk > 0.) {
+                float cells =
+                    folds(vec2(uv.x + .62 * depth, uv.y - .35 * depth) * 21. + .73 * prominence, z * 1.35);
+                // Convective cells bend round the limb. Narrow lanes remain dark
+                // enough to resolve on an SDR monitor at peak charge.
+                float grain0 = folds(uv * 62. + 1.27 * cells + vec2(1.3, -1.7) * depth * 17., z * 2.);
+                float lanes = bell((cells + .37 * grain0 + .34 * prominence) / .19);
+                float mass = .57 + .44 * prominence + .14 * grain + .28 * cells + .13 * grain0;
+                mass = max(.074, mass - .2 * lanes) * (.53 + .47 * depth);
+                vec3 surface = mix(vec3(3.7, .86, .039), vec3(11., 6.8, 2.37), depth) * mass;
+                glow += surface * disk * sunMask;
+            }
+        }
+        float c1 = noise3(d * 11., z).x, c2 = noise3(d * 41., z * 1.45).x;
+        float filament = pow(sat(.54 + .36 * c2 + .35 * c1), 4.);
+        float corona = exp2(-max(0., radius - R) * .016) * fall(280., 437., radius);
+        glow += mix(gold, red, sat(u * .4)) * corona * (1.48 * filament + .33) * (.61 + .34 * large);
+        float veilGas = sat(.16 + .25 * large + .17 * grain + .45 * tau);
+        c += shafts(h, R, volume.a, large, t) * sq(charge) * (.7 + .6 * cue.body[1].y);
+        c = c * (1. - disk * .71 * sunMask * charge) +
+            glow * (charge * charge + flare) * (1. - .53 * veilGas);
+        c += gold * (charge + flare) * .36 * edge(r / 129.) * shadow * fall(174., 423., r);
+        // Broken low-angle glare scatters along the horizon, not the whole frame.
+        float horizonLine = edge((q.y + 3. + 2. * turbulent.x) / (2.3 + 1.22 * flash));
+        float lightFall = exp2(-abs(q.x) * .0068) * fall(361., 615., abs(q.x));
+        c += straw * (.26 * edge(q.y / 18.) + 1.25 * horizonLine * (.79 + .18 * large)) * lightFall *
+             (sq(charge) + flare * 2.);
+        c += vec3(7.1, 4.8, 2.3) * (.72 * bell(r / 91.) + .17 * edge(q.y / 3.1) * edge(q.x / 316.)) * flash;
+        alpha = max(alpha, disk * sunMask * sat(charge + flare));
+    }
+    float frontMask = ramp(68., 121., r);
+    c = mix(c, c * (1. - opacity) + ether, frontMask);
+    alpha = max(alpha, opacity * frontMask);
+    if (bang > 0.) {
+        // A fast pressure discontinuity, followed by a torn, slower shell.
+        float radial = contactNoise(d, r);
+        float spokes = pow(sat(.4 + .33 * radial + .19 * detail.y), 3.);
+        float s = shock + 6. * large + 4. * turbulent.x;
+        float leading = line(s, 1.72) + .38 * bell(s / 12.);
+        float back = r - contactRadius(rho, radial, theta) - rho * .026 * large;
+        float fire = bell(back / (43. + 23. * turbulent.x + 7. * large));
+        float billow = folds(d * 13. + vec2(.024 * back, .0015 * r) - vec2(0, .035 * t), z);
+        float mantle =
+            fire * (.37 + .68 * cloud + spokes * 2.76) * sat(.59 + .5 * large + .28 * grain + .42 * billow);
+        c += gold * front * leading * (.16 + .74 * spokes);
+        float body = volume.a * sat(.55 + .43 * large + .24 * grain + .31 * billow);
+        float lit = dot(volume.rgb, vec3(.91, .53, .19));
+        c += blackbody(min(2.91, mantle * 1.66)) * bang * (.82 - .33 * body);
+        c += red * fire * bang * .13;
+        vec3 scald = mix(vec3(.09, .005, .003), gold, sat(lit + .23 * spokes));
+        c += scald * body * bang * (.12 + 1.73 * lit) * bell(back / 93.);
+        float curl = bell((back + 47. + 22. * billow + 9. * grain) / 42.);
+        c += mix(red, gold, cloud) * curl * bang * (.13 + .61 * spokes) *
+             sat(.58 + .6 * billow + .25 * grain);
+        c += straw * (.55 * bell((s + 12.) / 7.) + 1.73 * bell((back - 13.) / 5.)) * spokes * front;
+        alpha = max(alpha, .59 * fire * cloud * bang);
+        // Surviving pieces of the ignition seal drift apart behind the blast.
+        float mark = r - (110. + 196. * (1. - exp(-a * .106)));
+        float clock = theta - .013 * a;
+        float gaps = arc(clock, 8., .37);
+        float engrave = line(mark, 1.1) * gaps + line(mark + 13., .68) * arc(theta + .019 * a, 13., .33);
+        float cut = abs(fract(clock * 112. / TAU + .5) - .5) * r * (TAU / 112.);
+        engrave += line(cut, .72) * bell((mark + 6.) / 4.) * gaps;
+        float damage = ramp(13., 29., a);
+        float fractured = sat(.47 + radial + detail.w);
+        c += straw * engrave * front * .47 * (.5 + .46 * radial) * mix(1., fractured, damage);
+    }
+    // The residual bed is deliberately faint. Smoke continues to advect after
+    // the front has done its work, and all coverage vanishes before idle.
+    c += red * (.062 * after * edge(r / 198.) * sat(.46 + large + .2 * grain) * fall(226., 559., r));
+    return vec4(max(c, vec3(0.)), alpha);
+}

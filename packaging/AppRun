@@ -6,10 +6,11 @@ export SPELL_ASSETS="$root/usr/share/elemental-spells/assets"
 libs="$root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 case "${1:-}" in
   --help|-h)
-    echo "Elemental Desktop Spells   |   0.2.1"
+    echo "Elemental Desktop Spells   |   Solar preview, based on 0.2.1"
     echo "  No arguments opens the interactive player. Press 1–5 for a spell."
     echo "  --desktop [--element fire|water|wind|confluence] starts the live KDE Wayland overlay."
-    echo "  Desktop: hold middle mouse, point to an element and release. Release at center to cancel."
+    echo "  Hold middle mouse, point to an element and release. Release at center to cancel."
+    echo "  For the live overlay set SPELL_HDR=auto|on|sdr|off, SPELL_HZ=auto|60|120 or SPELL_SPIRITS=on|off."
     echo "  --ctl element NAME | status | pause | resume | cancel controls a running desktop session."
     echo "  --daemon and --overlay run the two services separately."
     LD_LIBRARY_PATH="$libs" exec "$bin/elemental-player" --help ;;

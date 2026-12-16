@@ -3,17 +3,17 @@
 Draw a burning trail, throw a crown of water, shear a ribbon of mist, summon
 Konsole through an arcane rift or fuse three orbiting elements into one core.
 
-**Assembly is the project standard for VFX.** In a side-by-side review the
-project owner preferred Pyre's rolling flame, suspended embers and cooling
-smoke over every earlier fire treatment. That visual result set the direction
-for all four elemental spells and the Konsole summon. The decision is about
-the rendered work. Performance still needs measurement for each effect and CPU.
+**Solar preview** builds on Pyre's hand-written assembly. A discrete Vulkan
+1.3 GPU now simulates the flow, lights the smoke and shades particles at
+the output resolution. The original x86-64 renderer is still available.
+See [measurements and review frames](qa/solar/README.md) for the RX 7900 XT
+and Ryzen 7 9800X3D. The release links below cover earlier builds.
 
 [Download the Linux AppImage](https://github.com/Magpie231/elemental-desktop-spells/releases/latest) ·
 [Watch the five spells](https://github.com/Magpie231/elemental-desktop-spells/releases/download/v0.2.0/Elemental-Showcase.mp4) ·
 [Roadmap](docs/ROADMAP.md)
 
-![Three summoned elements before fusion](qa/assembly/confluence.png)
+![A skull forms in the smoke as the sun lifts over the water](qa/solar/dawn.png)
 
 ## Try the player
 
@@ -27,18 +27,33 @@ chmod +x Elemental-Desktop-Spells-x86_64.AppImage
 ./Elemental-Desktop-Spells-x86_64.AppImage
 ```
 
+For a build from this branch, try the extended Fire study over a reflective
+shore. Use `--scrgb` for an FP16 HDR window on a compatible compositor.
+The default player and video export use SDR. Both modes contain bright flashes.
+
+```sh
+./Elemental-Desktop-Spells-x86_64.AppImage --fullscreen --ceremony --stage
+./Elemental-Desktop-Spells-x86_64.AppImage --fullscreen --ceremony --stage --scrgb
+```
+
 | Key | Cast | What to try |
 | --- | --- | --- |
-| 1 | Pyre | Sweep a flame trail and release for the ignition burst. |
-| 2 | Tide | Throw a water crown with ballistic spray and expanding ripples. |
-| 3 | Gale | Turn a curling silver wake into a jade wind slash. |
-| 4 | Arcane Rift | Trace a vertical eight and release to preview the opening. |
+| 1 | Pyre | Hold near the lower centre for three seconds. Watch the sky darken and the skull form, then release the shock front. |
+| 2 | Tide | Throw a glassy crown. Watch the droplets strike the pool and a second jet rise from the centre. |
+| 3 | Gale | Cut a jade blade through the mist. Three figures ride the counter-rotating wake. |
+| 4 | Arcane Rift | Trace a vertical eight. Follow the ink into a rotating ring around a gravitational lens. |
 | 5 | Confluence | Move the pointer as fire, water and wind enter orbit. Right click to fuse them. |
 
 For 1–4 use either thumb button inside the window. Space restarts the selected
-cast and Esc exits. The windowed player is a silent SDR preview. It never
+cast, F11 toggles fullscreen and Esc exits. The player is silent. It never
 launches a terminal or monitors global input. The clips have mixed audio.
 For systems without FUSE, pass `--appimage-extract-and-run` first.
+
+The smoke figures are on by default. Use `--spirits off` in the player or
+`SPELL_SPIRITS=off` on the desktop. `--volume ultra` increases smoke detail
+for close inspection. `--renderer cpu` selects the original assembly effects.
+The extended take, water reflections and mountains are optional player
+features. Desktop casts always use the transparent layer.
 
 ## Cast on the desktop
 
@@ -89,17 +104,23 @@ You can also switch spells, cancel an orbit or check status from another termina
 ./Elemental-Desktop-Spells-x86_64.AppImage --ctl status --json
 ```
 
-The overlay runs a 60 Hz simulation at 1280×720 and scales to the selected
-output. It chooses a Vulkan FP16 scRGB surface when available. Set
-`SPELL_HDR=off` for premultiplied SDR via Wayland shared memory. The assembly
-version shades liquid, smoke and sparks internally. It does not sample the
-desktop for refraction or simulate collisions with window borders. The
-archived Vulkan rift remains available from a full checkout via `--legacy`.
+The simulation advances at 60 Hz. Solar shades at up to 3840×2160. On
+outputs reporting at least 119 Hz it renders an extra image between ticks.
+The live overlay suspends those extra images during sustained stalls.
+`SPELL_HZ=60` or `SPELL_HZ=120` fixes the requested rate. The Vulkan
+overlay checks the output's reported luminance range when it wakes.
+It prefers SDR on displays with no room above white and scRGB elsewhere.
+`SPELL_HDR=on` requests scRGB, `SPELL_HDR=sdr` requests Vulkan SDR and
+`SPELL_HDR=off` selects 1280×720 shared memory.
+See [runtime settings](engine/README.md) for details.
+The effects refract their own light and internal layers. The overlay never
+captures application pixels or models window collisions. The archived
+Vulkan rift remains available from a full checkout via `--legacy`.
 
 ## Build and verify
 
 See [the assembly source guide](blender_pipeline/pyre_asm/README.md),
-[engine dependencies](engine/README.md) and [release checks](qa/assembly/README.md).
+[engine dependencies](engine/README.md) and [Solar checks](qa/solar/README.md).
 From a checkout with the audio files materialized by Git LFS, run
 `packaging/build.sh` on Debian x86-64. The AppImage and its SHA-256 file
 appear under `build/`.

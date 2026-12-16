@@ -1,0 +1,235 @@
+#version 450
+#include "canvas.glsl"
+#include "liquid.glsl"
+#include "drops.glsl"
+
+float mass(vec2 p) {
+    vec4 s = field(p);
+    return s.z + .24 * s.w;
+}
+vec2 bent(vec2 p) {
+    vec4 a = noise3((p - vec2(0., tick * 2.6)) * .036, tick * .017);
+    return p + 2.24 * a.xy + .47 * noise3(.13 * p + .8 * a.zw, tick * .035).xy;
+}
+// A front and back film emerge from a projected, fluted ring. Their top edges
+// have different ballistics. The back can be seen through breaks in the front.
+vec4 sheet(vec2 q, float r, float t, float side) {
+    float u = q.x / r;
+    if (abs(u) >= 1.) return vec4(0.);
+    float v = sqrt(max(0., 1. - u * u));
+    float phi = polar(vec2(u, v * side));
+    float radial = 1. + .067 * cos(5. * phi);
+    float base = .29 * r * v * side;
+    float lobes = pow(.5 + .5 * sin(11. * phi + 1.28 * sin(4. * phi)), 2.);
+    float span = (.43 + (.56 + .44 * cos(3. * phi)) * lobes + .21 * cos(7. * phi));
+    float height = max(0., t * (14. - .32 * t)) * span;
+    float lift = max(0., t * (14. - .32 * t));
+    float root = base + 9. * sin(5. * phi + .091 * t);
+    float depth = sat((root - q.y) / max(1., height));
+    vec2 uv = vec2(phi * 19., (q.y - base) * .027 + .073 * t);
+    vec4 wrinkle = noise3(uv, t * .021);
+    float folds0 = folds(uv * vec2(.58, .67) + .33 * wrinkle.xy, t * .025);
+    float top = root - height * radial + lift * (.049 * folds0 + .015 * wrinkle.z);
+    float dist = q.y - top;
+    float within = fall(0., 5., q.y - root) * ramp(-1.8, 2.1, dist);
+    float mask = fall(.92, 1., abs(u)) * ramp(0., 21., height);
+    if (mask < .001 || dist < -16. || q.y - root > 8.) return vec4(0.);
+    // Stretched vertical striae refract the studio lighting. Thin regions at
+    // the lip unravel into beads; crests break into narrow soft white caps.
+    float ribs = sin(phi * 68. + 3. * wrinkle.y + 4. * folds0 - .061 * t);
+    vec3 n =
+        normalize(vec3(u + .5 * wrinkle.z - .24 * ribs, -.54 * depth + .23 * folds0 + side * .26, v + .3));
+    float film = (.62 - .49 * depth) * (.78 + .49 * wrinkle.x + .34 * folds0);
+    float holes = ramp(.15, .4, film + 1.2 * (1. - depth) + .37 * wrinkle.z);
+    float intensity = .44 + .65 * depth;
+    vec3 c = liquid(n, max(.14, film), .21, 1. + ribs) * intensity;
+    float rim = line(dist, .76 + 1.23 * sat(wrinkle.y + .44));
+    float lattice = pow(sat(.36 + .38 * folds0 + .48 * ribs), 4.);
+    c += aqua * (.12 + .35 * depth) * lattice;
+    c *= within * holes;
+    c += pearl * (rim * (.53 + .74 * wrinkle.w) + line(dist - 4., .57) * .37);
+    c += sky * bell(dist / 9.) * lattice;
+    return vec4(c * mask, sat(holes * within * .75 + rim) * mask);
+}
+vec3 ripplesAt(vec2 p) {
+    vec2 uv = p / vec2(textureSize(lighting, 0));
+    if (fract(tick) > 0.) return textureLod(spirits, uv, 0.).xyz;
+    return textureLod(lighting, uv, 0.).xyz;
+}
+vec4 pond(vec2 q, float t) {
+    vec2 planar = vec2(q.x, q.y * foreshorten);
+    float r = length(planar);
+    float f = fall(64., 119., t) * ramp(0., 12., t) * fall(490., 610., r);
+    if (f <= 0.) return vec4(0.);
+    vec4 n = noise3(vec2(q.x * .022, q.y * .23) - vec2(.021 * t, .107 * t), t * .017);
+    float surface = r + 4.4 * n.y + 2.5 * n.w + 3.4 * sin(9. * polar(planar) + t * .09);
+    float flutter = folds(planar * .016 + vec2(.01, -.04) * t, t * .021);
+    surface += 7.2 * flutter;
+    float derivative = 0., crests = 0., edgeLight = 0.;
+    for (int j = 0; j < 6; j++) {
+        float dt = t - float(j) * 6.;
+        float R = 52. + 506. * (1. - exp(-max(0., dt) * .036));
+        float amp = ramp(0., 5., dt) * fall(8., 74., dt) * (.94 - .081 * float(j)) * (.86 + .28 * flutter);
+        float d = surface - R;
+        float w = 6. + sat(dt * .02) * 14.;
+        derivative += (d / w) * bell(d / w) * amp;
+        crests += bell(d / w) * amp;
+        edgeLight += line(d - 1., 2.8) * amp;
+    }
+    vec2 v = safeUnit(planar);
+    vec3 normal0 = normalize(vec3(v.x * derivative + .067 * n.x, -.81, v.y * derivative + .34 + .14 * n.z));
+    vec3 reflection = studioLight(reflect(vec3(0, 0, -1), normal0), .73);
+    float depth = fall(211., 529., r) * fall(26., 117., t);
+    float slope = sq(sat(.32 + n.z + .57 * n.y));
+    vec3 c = reflection * (crests * .4 + depth * .26);
+    c += sky * (edgeLight * (.04 + 2.08 * slope) + .43 * sq(derivative));
+    c += aqua * depth * (.011 + .077 * slope) * ramp(0., 36., q.y);
+    // A mirrored sample follows the moving crown and breaks up in the ripples.
+    vec2 mirror =
+        center + vec2(q.x + 12. * n.y + 16. * derivative, -q.y * 2.7 + 18. * n.x + 26. * derivative);
+    vec4 reflected = field(mirror);
+    float light = reflected.z * .46 + reflected.w * .25;
+    c += mix(sky, aqua, slope) * light * depth * (.18 + .63 * slope) * ramp(0., 21., q.y);
+    // Impacts from the actual spray excite interfering circular waves.
+    // Refract the crown with the new surface normal and focus caustics in
+    // regions of high curvature. The reflected key skims incoming slopes.
+    float thin = 0.;
+    if (t < 119. && r < 575.) {
+        vec2 point = impactPoint(planar);
+        vec3 wave0 = ripplesAt(point);
+        vec2 stepX = vec2(1.44, 0.);
+        vec2 slope0 = vec2(ripplesAt(point + stepX).x - ripplesAt(point - stepX).x,
+                           ripplesAt(point + stepX.yx).x - ripplesAt(point - stepX.yx).x);
+        float dist = length(slope0);
+        float foam = sat(abs(wave0.z) * 2.6 + abs(wave0.y) * 1.72);
+        float energy0 = sat(dist * 4.98 + foam) * (.63 + .37 * ramp(19., 47., t));
+        vec3 lightDir = normalize(vec3(-.21, -.83, .64));
+        vec3 h = normalize(vec3(2.9 * slope0.x, -1., 2.9 * slope0.y + .38 + .34 * derivative));
+        vec3 ray = reflect(vec3(0., .52, -.85), h);
+        vec3 under = studioLight(ray, .54);
+        float sharp = pow(sat(dot(ray, lightDir)), 33.);
+        float edge0 = pow(sat(1. - abs(wave0.z - .054) * 11.3), 4.);
+        float sheet0 = field(mirror - 126. * slope0).z;
+        float fold = sat(.41 + .28 * n.x + .41 * n.w);
+        c *= 1. - .72 * energy0;
+        c += pearl * (.13 * sharp + .034 * foam + .045 * edge0 * fold) * energy0;
+        c += mix(sky, aqua, fold) * (.029 + .36 * sheet0 + .41 * sq(dist)) * energy0;
+        c += under * energy0 * .21;
+        thin = .56 * energy0;
+    }
+    float delay = max(0., t - 54.);
+    float front = r - 21. - 234. * (1. - exp(-.079 * delay)) + 6. * flutter;
+    float ripples = ramp(0., 8., delay) * fall(18., 54., delay);
+    c += ripples * sky * (bell(front / 4.) + .41 * bell((front + 18.) / 4.2)) * (.22 + 1.42 * slope);
+    // A final capillary ring where the last bead rejoins the pool.
+    float seconds = max(0., t - 88.);
+    float touch = length(planar - vec2(8., 0.)) - 13. - 144. * (1. - exp(-.12 * seconds));
+    float fade = ramp(0., 2., seconds) * fall(6., 23., seconds);
+    c += sky * fade * (.63 * bell(touch / 4.) + .27 * bell((touch + 13.) / 4.8)) * (.72 + .49 * flutter);
+    float landing = 1. - exp2(-.0014 * t * t);
+    return vec4(c * f, (.23 * depth + .47 * crests + thin) * landing * f);
+}
+// A Worthington jet follows the collapse of the cavity. A thin neck pinches
+// off a convex bead while the base returns to the pool in a widening skirt.
+vec4 rebound(vec2 q, float t) {
+    float d = t - 34.;
+    if (d <= 0. || d > 59. || abs(q.x) > 184. || q.y > 50. || q.y < -296.) return vec4(0.);
+    float H = max(0., d * (16.8 - .397 * d));
+    float y = sat(-q.y / max(1., H));
+    vec2 P = q * vec2(.049, .026);
+    vec4 ripple = noise3(P + vec2(.021 * d, d * .11), tick * .031);
+    float f = folds(P * .55 + .47 * ripple.xz, tick * .02);
+    float foot = 65. * exp2(-max(0., -q.y) / 10.5);
+    float columnRipple = .64 * sin(19. * y - d * .24) + 1.6 * ripple.w + .86 * f;
+    float neck = 1. - .88 * bell((y - .833) / .108) * ramp(8., 24., d);
+    float radial = (9. + 28. * fourth(1. - y) + foot + 2.8 * f + 1.22 * ripple.x + columnRipple) * neck;
+    float apex = fall(.77, 1., y);
+    radial *= .43 + .57 * apex;
+    float shift = 7. * sin(.21 * d + y * 5.) * y + 3. * f + .95 * ripple.w;
+    float x = q.x - shift;
+    float skin = abs(x) - radial;
+    float base = q.y - 21. * sqrt(sat(1. - sq(q.x / 109.))) - 4. * f;
+    float dist = max(skin, -H - q.y + 4. * f);
+    float column = ramp(0., 5., d) * fall(33., 45., d);
+    float mask = fall(-1.6, 1.4, dist) * column * fall(-32., 3., base);
+    vec3 c = vec3(0.);
+    if (mask > .0) {
+        float r0 = x / max(1., radial);
+        float fold = sin(r0 * 24. + 3.2 * f + .036 * q.y - .15 * d);
+        float slope = .081 + .22 * sq(1. - y) + foot * .031;
+        vec3 n = normalize(vec3(r0 + .16 * ripple.z + .092 * fold, -slope + .14 * f + .103 * ripple.x,
+                                sqrt(sat(1. - sq(r0))) + .14));
+        float stripe = pow(sat(.38 + .37 * fold + .37 * f), 4.);
+        c = liquid(n, .32 + .46 * (1. - y), .29, 1. + 3.1 * stripe);
+        c += mix(aqua, pearl, .42 * stripe) * (stripe * .26 + .34 * bell(skin / 3.76));
+        c += pearl * (.38 + .22 * ripple.y) * bell((skin + 1.) / .91);
+        vec3 lens = studioLight(reflect(vec3(0, 0, -1), n), .34);
+        c += sky * .084 * sat(.47 + ripple.x) + .132 * lens;
+        c = c * mask * fall(-25., 14., base) * (.67 + .37 * y);
+    }
+    // The detached bead follows its own ballistic arc after separation.
+    float lift = max(0., (d - 5.) * (18.15 - .36 * (d - 5.)));
+    vec2 bead = q - vec2(4. + sin(d * .103 + 1.5) * 7., -lift);
+    float amp = ramp(12., 21., d) * fall(54., 56., d);
+    float radius = 14.3 + 1.6 * cos(.61 * d) + f * 1.07;
+    float r = length(bead) / radius;
+    float coverage = fall(.91, 1.04, r) * amp;
+    if (coverage > 0.) {
+        vec3 n = normalize(vec3(bead / radius, sqrt(sat(1. - r * r))));
+        float focus = bell((r - .72) * 6.4) * sat(n.y + .3);
+        vec3 surf = liquid(n, .43, .087, focus * 3.);
+        surf += pearl * (.33 * bell((r - .92) * 21.) + focus * 1.29);
+        c = mix(c, surf, coverage);
+    }
+    return vec4(c, max(.82 * mask, .93 * coverage));
+}
+
+vec4 paint(vec2 p) {
+    float t = max(0., age);
+    vec2 q = p - center;
+    vec4 surface = pond(q, t);
+    float rise = ramp(0., 7., t) * fall(31., 48., t);
+    float radius = 45. + 252. * (1. - exp(-t * .067));
+    vec4 back = vec4(0.), front = back;
+    if (rise > 0. && abs(q.x) < radius) {
+        back = sheet(q, radius, t, -1.) * rise;
+        front = sheet(q, radius, t, 1.) * rise;
+    }
+    vec3 c = surface.rgb * (1. - back.a) + back.rgb;
+    float alpha = max(surface.a, back.a);
+    vec2 u = bent(p);
+    vec4 s = field(u);
+    float h = s.z + .24 * s.w;
+    float chop = age < 0. ? 1. : fall(45., 96., q.y + .00053 * q.x * q.x) * fall(35., 58., t);
+    if (h > .006 && chop > .001) {
+        vec2 dx = vec2(1.42, 0.);
+        vec2 grad = vec2(mass(u + dx) - mass(u - dx), mass(u + dx.yx) - mass(u - dx.yx));
+        vec4 ripples = noise3((u - 2. * s.xy) * .11, tick * .042);
+        float ridges = folds((u - .86 * s.xy) * .038, tick * .025);
+        vec3 n = normalize(vec3(grad * 2.61 + .22 * ripples.xy + .19 * ridges, .75));
+        float density = sat(h * .94 + .17 * ridges);
+        float rim = pow(sat(length(grad) * 1.45), 3.);
+        float lace = pow(sat(.34 + .25 * ridges + .41 * ripples.z), 4.);
+        float foam = sat(.048 * length(s.xy) + .77 * rim + .24 * ripples.y);
+        float coverage = ramp(.014, .29, h) * chop;
+        vec3 water = liquid(n, density, .13, lace * 5.);
+        // Refract light from behind the surface through thicker folds. A pair
+        // of offset samples yields transient chromatic edges at the caustic.
+        vec2 bend = n.xy * (5. + 16. * density);
+        float trans = mass(u - bend);
+        float caustic = pow(sat(1. - abs(.77 - trans + .47 * ripples.x) * 1.94), 6.);
+        water += vec3(.004, .41, .59) * caustic * sq(density);
+        water += sky * pow(sat(1. - abs(.64 - mass(u + 1.23 * bend) + .57 * ridges) * 2.), 11.) * .29;
+        water += vec3(.003, .058, .09) * sat(.62 + trans - h);
+        water += mix(sky, pearl, lace) * (rim * .74 + lace * (.035 + 1.61 * foam));
+        water += aqua * (.007 + .046 * foam) * density;
+        water += pearl * pow(sat(.66 * ripples.x + .78 * foam), 12.) * 2.16;
+        c = c * (1. - coverage * .69) + coverage * water;
+        alpha = max(alpha, coverage * (.46 + .42 * density));
+    }
+    vec4 jet = rebound(q, t);
+    c = c * (1. - jet.a) + jet.rgb;
+    alpha = max(alpha, jet.a);
+    c = c * (1. - .73 * front.a) + front.rgb;
+    return vec4(c, max(alpha, front.a));
+}

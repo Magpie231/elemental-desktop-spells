@@ -1,0 +1,36 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D previous;
+layout(binding = 20, rgba16f) writeonly uniform image2D moved;
+layout(binding = 21) uniform sampler2D curlMap;
+
+// Same coordinate system and coefficients as flame.S, with a hardware
+// bilinear backtrace. The outermost texels are a zero-valued Dirichlet border.
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy), sz = imageSize(moved);
+    if (any(greaterThanEqual(id, sz))) return;
+    if (any(equal(id, ivec2(0))) || any(equal(id, sz - 1))) {
+        imageStore(moved, id, vec4(0.));
+        return;
+    }
+    vec2 p = vec2(id);
+    float scale = cue.setup.x / 1280.;
+    int stamp = int(tick);
+    ivec2 world = ivec2(p / scale);
+    vec2 a = texelFetch(curlMap, (world + ivec2(stamp, 3 * stamp)) & 1023, 0).xy;
+    vec2 b = texelFetch(curlMap, (world * 2 + ivec2(-stamp, 8 * stamp)) & 1023, 0).xy;
+    vec2 wind = .62 * a + .32 * b;
+    if (spell == 2)
+        wind = .45 * wind + .25 * axis;
+    else if (spell != 1) {
+        wind *= .68;
+        if (spell == 3) wind.y += .66;
+    }
+    vec2 v = texelFetch(previous, id, 0).xy;
+    vec2 q = clamp(p - v, vec2(0.), vec2(sz) - 2.);
+    vec4 s = textureLod(previous, (q + .5) / sz, 0.);
+    v = .965 * s.xy + scale * (.66 * wind - vec2(0., .36 * s.z + .105 * s.w));
+    vec2 gas = vec2(.972 * s.z - .014, .974 * s.w - .0025 + .011 * s.z);
+    imageStore(moved, id, clamp(vec4(v, gas), vec4(-36., -36., 0., 0.), vec4(36., 36., 2.85, 1.7)));
+}

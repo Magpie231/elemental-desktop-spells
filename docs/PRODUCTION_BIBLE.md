@@ -1,5 +1,31 @@
 # Elemental Desktop Spells — Production Bible
 
+## Solar preview · 2026-12-16
+
+The shared host still accepts reference-space pointer positions, held state
+and a one-tick cast edge. Preserve its 60 Hz timeline, seeded emission order,
+input policy, audio banks and IPC. The optional 120 Hz presentation pass may
+extrapolate a view of the current simulation. It must never fire a second
+cast, advance an orbit or deposit droplet impacts twice.
+
+The original assembly kernels remain the CPU path. Solar adds AVX2 and
+AVX-512 kernels at the CPU/GPU boundary, with pressure, persistent
+volumetric transport, particles and optical response on Vulkan. Measure
+the actual dispatch or host loop before choosing a specialization. Test
+both solvers, both output curves and the CPU fallback. Distinguish a
+renderer fence from a displayed frame when reporting performance.
+
+Fire's gesture controls duration. Holding builds a local sunrise in a
+moving field of combustion. Release tears the smoke apart and clears the
+field behind the pressure wave. Give the skull and Gale's three figures
+depth through extinction and scattering in that field. Keep a smoke-only
+switch. The optional shore belongs to the player and offline review. The
+desktop always preserves transparency and never captures the applications
+beneath it.
+
+See the [implementation guide](../blender_pipeline/pyre_asm/README.md),
+[desktop controls](../engine/README.md) and [measurement protocol](../qa/solar/README.md).
+
 ## Assembly VFX standard · v0.2.1
 
 The project owner selected the hand-written assembly Pyre treatment over all

@@ -1,0 +1,29 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 16, local_size_y = 8) in;
+// Reuse the first light plane while the volume is inactive. Each invocation
+// owns one texel for the entire update, so no atomic or second copy is needed.
+layout(binding = 16, rgba16f) uniform image2D ink;
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy), size = imageSize(ink);
+    if (any(greaterThanEqual(id, size))) return;
+    vec2 p = (vec2(id) + .5) / vec2(size) * canvas;
+    vec4 mark = imageLoad(ink, id);
+    mark.w += 1.;
+    if (mark.w > 126. || age > 23.) mark = vec4(0.);
+    if (held && age <= 0.) {
+        // Closest point on the swept nib, including a fractional time stamp
+        // for light travelling back down the stored stroke on release.
+        vec2 delta = pointer - p;
+        float t = sat(dot(delta, motion) / max(.001, dot(motion, motion)));
+        vec2 d = delta - motion * t;
+        float r = length(d);
+        float freshness = fall(84., 126., mark.w);
+        if (r < 28. && (r < 28. - mark.x * max(.91, freshness))) {
+            vec2 u = safeUnit(motion + vec2(.001, 0.));
+            // Zero outside the nib yields a monotonic interpolated edge.
+            mark = vec4(28. - r, dot(normal(u), -d), dot(u, vec2(.6, .8)), t);
+        }
+    }
+    imageStore(ink, id, mark);
+}

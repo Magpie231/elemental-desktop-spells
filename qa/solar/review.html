@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' file:; media-src 'self' file:">
+<title>Solar · Elemental Desktop Spells</title>
+<style>
+* { box-sizing: border-box }
+:root { --accent: #ffcd8c; --line: #30323a; --muted: #b4b6c2; background: #0b0c10; color: #f5f0e9; font: 15px/1.5 system-ui, sans-serif }
+body { width: min(94vw, 1780px); margin: 0 auto; padding: 20px 0 28px }
+header, nav, section, footer, #tools { display: flex; align-items: center; flex-wrap: wrap; gap: 9px }
+header, footer, #tools { justify-content: space-between }
+h1 { font: 500 clamp(24px, 3vw, 38px)/1.1 Georgia, serif; margin: 0 0 4px; letter-spacing: .11em }
+h1::before { content: ''; display: inline-block; width: .73em; height: .73em; border: 1px solid var(--accent); background: linear-gradient(transparent 46%, var(--accent) 47%); border-radius: 50%; margin-right: .35em }
+p { margin: 0; color: var(--muted) }
+small, output { font: 13px/1.4 ui-monospace, monospace; color: var(--muted) }
+output { color: var(--accent); min-width: 7.5em; text-align: center }
+button, select, a { border: 1px solid var(--line); padding: 7px 12px; color: inherit; text-decoration: none; font: inherit; background: #15161b; border-radius: 5px; cursor: pointer }
+button:hover, select:hover, a:hover { border-color: var(--accent); background: #222127 }
+:focus-visible { outline: 2px solid #a2e8ff; outline-offset: 3px }
+button[aria-pressed=true] { color: #281b10; background: var(--accent); border-color: var(--accent) }
+#screen { margin: 17px auto 12px; background: black; overflow: auto; border: 1px solid var(--line); position: relative }
+video, img { display: block; width: 100%; max-height: max(44vh, calc(100vh - 332px)); object-fit: contain }
+img { cursor: zoom-in }
+/* White at the original opacity over black displays the mask without
+   reading a file:// image back through a canvas. */
+img.mask { filter: brightness(0) invert(1) }
+#screen.zoom { max-height: max(44vh, calc(100vh - 332px)) }
+.zoom img { width: auto; max-height: none; cursor: zoom-out }
+#marks { margin: 13px 0; gap: 7px }
+#marks button { background: transparent; font-size: 14px; color: #d8dbe6 }
+#marks button:hover { color: var(--accent) }
+#marks button[aria-pressed=true] { background: #3b2e20; color: var(--accent) }
+#tone { width: clamp(80px, 16vw, 200px); accent-color: var(--accent) }
+#info { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex-wrap: wrap }
+#message { color: var(--accent) }
+footer { margin-top: 17px; border-top: 1px solid var(--line); padding-top: 14px; font-size: 14px }
+footer a { color: var(--accent); padding: 2px 0; background: transparent; border: 0 }
+footer a:hover { text-decoration: underline }
+[hidden] { display: none !important }
+@media (max-width: 740px) {
+  body { width: 96vw; padding-top: 12px; font-size: 14px }
+  h1 { display: inline; margin-right: 6px }
+  button, select { padding: 6px 9px }
+  #screen { margin-top: 10px }
+  #marks { gap: 5px }
+}
+</style>
+<header>
+  <div><h1>SOLAR</h1><small>Elemental Desktop Spells</small></div>
+  <nav aria-label="Review source" id="sources"></nav>
+</header>
+<main>
+  <div id="screen">
+    <video controls playsinline preload="metadata" poster="Stills/Dawn.png"></video>
+    <img hidden alt="">
+  </div>
+  <div id="tools">
+    <section id="playback" aria-label="Playback">
+      <button id="back" aria-label="Previous frame" aria-keyshortcuts="," title="Previous frame (,)">−1</button>
+      <output id="counter" aria-label="Frame"></output>
+      <button id="ahead" aria-label="Next frame" aria-keyshortcuts="." title="Next frame (.)">+1</button>
+      <select id="rate" aria-label="Playback speed">
+        <option value="0.25">¼ speed</option>
+        <option value="0.5">½ speed</option>
+        <option selected value="1">Full speed</option>
+      </select>
+      <label><input type="checkbox" id="repeat"> Loop</label>
+    </section>
+    <section id="plates" hidden aria-label="Still image controls">
+      <select id="layer" aria-label="Render mode">
+        <option value="alpha">Transparent · Auto</option>
+        <option value="mask">Alpha channel · Auto</option>
+        <option value="stage">Landscape · Ultra</option>
+      </select>
+      <button id="zoom">Actual pixels</button>
+    </section>
+    <section id="ground" hidden aria-label="Backdrop">
+      <label for="tone">Background</label>
+      <input type="range" min="0" max="255" value="37" id="tone">
+      <label><input type="checkbox" id="grid"> Grid</label>
+    </section>
+    <a id="open" href="Solar-Showcase.mp4">Open file ↗</a>
+  </div>
+  <nav id="marks" aria-label="Jump to a shot"></nav>
+  <div id="info"><p id="description"></p><small id="format"></small></div>
+  <p id="message" role="status"></p>
+</main>
+<footer>
+  <p>Contains flashes. Playback speed depends on the decoder and display.</p>
+  <a href="Solar-HDR.mp4">Open 4K HDR master · HEVC / PQ ↗</a>
+</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const screenBox = $("screen");
+const video = document.querySelector("video");
+const plate = document.querySelector("img");
+const shots = [["Ignition",44], ["First apparition",94], ["Ascent",168], ["High sun",201],
+               ["Release",216], ["Pressure",229], ["Broken seal",244], ["Afterglow",285]];
+const feature = [...shots, ["Tide",505], ["Rebound",537], ["Gale",793], ["Rift",1065],
+                 ["Confluence",1324], ["Fusion",1378], ["Expansion",1405]];
+const sources = [
+  ["Showcase", "Solar-Showcase.mp4", 60, feature, "Fire, water, wind, an arcane rift and a three-way fusion over the lake.", "4K · Ultra · sound"],
+  ["Smoke figures", "Solar-Spirits.mp4", 60,
+    [["Skull",80], ["Turn",248], ["Jaw",294], ["Dispersal",338], ["Spirits",478], ["Wake",599], ["Clear",719]],
+    "The same smoke with figures off on the left and on at right. Captured at 120 Hz and played at half speed.", "1920 × 800 · silent"],
+  ["Before / after", "Solar-Comparison.mp4", 60,
+    [["Pyre",94], ["Blast",113], ["Tide",385], ["Gale",673], ["Rift",945], ["Confluence",1204], ["Fusion",1258]],
+    "v0.2.1 on the left and Solar on the right. Original pointer tracks with seed 4301.", "Two 1080p views · silent"],
+  ["Pyre 120", "Solar-Pyre-120.mp4", 120, shots.map(([name,n]) => [name,2*n]),
+    "The extended Fire hold with a second view between simulation ticks.", "4K · Ultra · sound"],
+  ["1080p", "Solar-1080p.mp4", 60, feature, "The showcase scaled to 1080p for lighter playback.", "1080p · sound"],
+  ["Overlay", "Solar-Overlay.webm", 60, feature,
+    "Change the background as the spells play. If it stays black, use Stills to inspect the transparent layer.",
+    "1080p · VP9 alpha · sound"],
+  ["Stills", "", 0, ["Pyre","Pressure","Tide","Gale","Rift","Confluence","Fusion"].map(name => [name,name]),
+    "Choose a background or switch to the reflected landscape. Click the image for a full-size crop.", "4K · PNG"]
+];
+let current = 0, still = "Pyre", pending = null;
+function button(parent, title, onClick) {
+  const el = document.createElement("button");
+  el.textContent = title;
+  el.addEventListener("click", onClick);
+  parent.append(el);
+  return el;
+}
+function active(parent, i) {
+  [...parent.children].forEach((el, j) => el.setAttribute("aria-pressed", String(i === j)));
+}
+function background() {
+  const v = Number($("tone").value), w = v < 130 ? v+30 : v-30;
+  screenBox.style.background = $("ground").hidden ? "#000"
+    : $("grid").checked ? `repeating-conic-gradient(rgb(${v} ${v} ${v}) 0 25%, rgb(${w} ${w} ${w}) 0 50%) 0 0 / 40px 40px`
+                         : `rgb(${v} ${v} ${v})`;
+}
+function zoom(x = .5, y = .5) {
+  const full = screenBox.classList.toggle("zoom");
+  $("zoom").textContent = full ? "Fit image" : "Actual pixels";
+  screenBox.scrollLeft = x * plate.clientWidth - screenBox.clientWidth / 2;
+  screenBox.scrollTop = y * plate.clientHeight - screenBox.clientHeight / 2;
+}
+function showStill(name) {
+  still = name;
+  const mode = $("layer").value;
+  const transparent = mode !== "stage";
+  const basename = name === "Pyre" && !transparent ? "Dawn" : name;
+  $("ground").hidden = mode !== "alpha";
+  plate.classList.toggle("mask", mode === "mask");
+  $("description").textContent = mode === "mask"
+    ? "Black leaves the desktop visible. White covers it completely. Grey shows partial opacity."
+    : sources[current][4];
+  $("message").textContent = "";
+  plate.alt = name + (mode === "mask" ? " opacity" : transparent ? " over a test background" : " over the lake");
+  plate.src = `Stills/${basename}${transparent ? "-alpha" : ""}.png`;
+  $("open").href = plate.src;
+  active($("marks"), sources[current][3].findIndex(s => s[0] === name));
+  background();
+}
+function frame() {
+  const fps = sources[current][2];
+  if (!fps) return;
+  const n = Math.floor(video.currentTime * fps + .00001);
+  const count = Math.round(video.duration * fps);
+  return count > 0 ? Math.min(n, count - 1) : n;
+}
+function readout() {
+  if (!plate.hidden) return;
+  $("counter").textContent = "Frame " + frame();
+}
+function jump(n) {
+  video.pause();
+  if (!Number.isFinite(video.duration)) { pending = n; return; }
+  const fps = sources[current][2];
+  if (!fps) return;
+  const last = Math.round(video.duration * fps)-1;
+  video.currentTime = (Math.max(0, Math.min(n,last))+.35) / fps;
+  readout();
+}
+function selectSource(i) {
+  video.pause();
+  pending = null;
+  if (screenBox.classList.contains("zoom")) zoom();
+  current = i;
+  active($("sources"), i);
+  const [,file,rate,marks,description,format] = sources[i];
+  $("message").textContent = "";
+  $("description").textContent = description;
+  $("format").textContent = rate ? format+" · "+rate+" fps" : format;
+  plate.hidden = $("plates").hidden = Boolean(file);
+  video.hidden = $("playback").hidden = !file;
+  $("marks").replaceChildren();
+  for (const [label,value] of marks) button($("marks"),label,() => file ? jump(value) : showStill(value));
+  if (!file) return showStill(still);
+  const overlay = file.endsWith(".webm");
+  $("ground").hidden = !overlay;
+  if (file.includes("Comparison") || file.includes("Spirits")) video.removeAttribute("poster");
+  else video.poster = overlay ? "Stills/Pyre-alpha.png" : "Stills/Dawn.png";
+  video.src = file;
+  video.defaultPlaybackRate = video.playbackRate = Number($("rate").value);
+  $("open").href = file;
+  background();
+  readout();
+}
+sources.forEach(([title],i) => button($("sources"),title,() => selectSource(i)));
+$("back").onclick = () => jump(frame()-1);
+$("ahead").onclick = () => jump(frame()+1);
+document.addEventListener("keydown", e => {
+  if (video.hidden || e.ctrlKey || e.metaKey || e.altKey || e.target.matches?.("input,select")) return;
+  if (e.key === "," || e.key === ".") {
+    e.preventDefault();
+    jump(frame() + (e.key === "," ? -1 : 1));
+  }
+});
+$("rate").onchange = () => video.defaultPlaybackRate = video.playbackRate = Number($("rate").value);
+$("repeat").onchange = () => video.loop = $("repeat").checked;
+$("tone").oninput = $("grid").onchange = background;
+$("layer").onchange = () => showStill(still);
+$("zoom").onclick = () => zoom();
+plate.onclick = e => {
+  const bounds = plate.getBoundingClientRect();
+  const h = Math.min(bounds.height, bounds.width * 9/16), w = h * 16/9;
+  zoom(.5+(e.clientX-bounds.left-bounds.width/2)/w, .5+(e.clientY-bounds.top-bounds.height/2)/h);
+};
+video.onloadedmetadata = () => { if (pending !== null) { jump(pending); pending = null; } };
+video.ontimeupdate = video.onseeked = video.onpause = readout;
+video.onerror = () => {
+  if (plate.hidden) $("message").textContent = "This video could not open here. Check the adjacent files or try the 1080p version in a media player.";
+};
+plate.onerror = () => { $("message").textContent = "Keep the Stills directory next to this page."; };
+selectSource(0);
+</script>
+</html>

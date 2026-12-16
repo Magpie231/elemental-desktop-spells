@@ -1,0 +1,243 @@
+#version 450
+#include "canvas.glsl"
+#include "liquid.glsl"
+#include "sky.glsl"
+
+#include "orbit.glsl"
+vec3 interference(float phase) {
+    vec3 v = .5 + .5 * cos(vec3(phase, phase - 2.0944, phase + 2.0944));
+    return vec3(.009, .014, .036) + v.x * v.x * vec3(2.02, .46, .049) + v.y * v.y * vec3(.04, .86, 1.28) +
+           v.z * v.z * vec3(.42, .074, 1.64);
+}
+vec4 globe(vec2 p, int i, float t) {
+    vec4 body = cue.body[i];
+    float radius = body.z * (i == 3 ? 1.06 : 1.23);
+    if (radius < .7) return vec4(0.);
+    vec2 q = (p - body.xy) / radius;
+    float r = length(q);
+    if (r > 1.86) return vec4(0.);
+    float a = polar(q);
+    float fade = ramp(.6, 27., radius) * fall(1.13, 1.84, r);
+    float phase = i == 1 ? -t : t;
+    float h = sqrt(max(0., 1. - r * r));
+    vec3 n = vec3(q, h);
+    vec3 loc = vec3(turn(q, .61 * phase), h);
+    vec4 cloud = lattice(loc * 3.76 + vec3(.81, -1.24, .51) * phase);
+    float current = folds((loc.xy + vec2(.36, -.42) * h) * 4.77 + cloud.xy, phase * .87);
+    float f = folds(q * 9. + .83 * cloud.zw + .47 * current, t);
+    float limb = r - 1. - .034 * current - .012 * f;
+    float coverage = fall(-.062, .01, limb);
+    float rim = line(limb * radius, 1.33) + .32 * edge(limb / .103);
+    float scattered = exp2(-abs(limb) * 6.3) * sat(.62 + .64 * f + .36 * current);
+    float key = pow(sat(dot(n, normalize(vec3(-.38, -.58, .75)))), 44.);
+    vec3 c = vec3(0.);
+    if (i == 0) {
+        // Coronal loops crossing a mottled, rotating photosphere.
+        vec2 uv = vec2(q.x + .42 * h, q.y + .54 * h) * vec2(6.5, 3.1) + vec2(0., 1.76 * t);
+        float fuel = folds(uv + cloud.xy, t + .6 * h);
+        float knot = sat(.6 + .43 * fuel + .32 * current + .09 * f);
+        float crack = pow(sat(1. - 2.6 * abs(fuel + .26 * current)), 3.);
+        c = mix(vec3(.16, .002, .001), vec3(3.54, .98, .046), knot * knot);
+        c += hot[0] * (.7 * crack + .046 * sq(h));
+        c = c * coverage + hot[0] * (.61 * rim + .27 * scattered);
+        c += pigments[0] * .52 * line((r - 1.14 - .086 * sin(6. * a + t + .52 * f)) * radius, 1.43);
+    } else if (i == 1) {
+        // Refract the rotating wake through a chord of the water globe.
+        vec3 face = normalize(n + .19 * cloud.xyz + vec3(.12 * current, .21 * f, .04));
+        float caustic = pow(sat(1. - 1.61 * abs(current - .35 * f)), 5.);
+        c = liquid(face, 1.41 * h, .04, caustic * 6.);
+        vec4 back = field(body.xy - radius * (refract(vec3(0, 0, -1), face, .75).xy + .45 * q));
+        c += mix(vec3(.004, .016, .31), aqua, .34 + .34 * current) * (.28 + sat(back.z) * .47);
+        c += sky * (caustic * (.74 + .26 * f) + .34 * sq(1. - h)) + pearl * key * 2.;
+        c = c * coverage + hot[1] * (.54 * rim + .099 * scattered);
+    } else if (i == 2) {
+        // Fast, oblique cloud bands wrap onto a sphere; gaps reveal its night side.
+        float latitude = .36 * loc.x + .91 * loc.y;
+        float band = latitude * 14. + h * 2. + current * 2.22 + t * 3.;
+        float edge0 = pow(.5 + .5 * sin(band), 3.);
+        float filaments = pow(.5 + .5 * cos(band * 3.6 + f), 8.);
+        c = vec3(.014, .106, .082) * (.68 + .53 * current);
+        c += pigments[2] * (.15 + .64 * edge0 + .26 * sq(h)) * sat(.63 + .24 * f);
+        c += hot[2] * (.22 * filaments + .35 * sq(edge0) + .31 * key);
+        c = c * coverage + hot[2] * (.31 * rim + .14 * scattered);
+    } else {
+        // Three families of field lines curve into a single opalescent core.
+        vec2 spiral = turn(q, 2.6 * h + t * .96);
+        float l = folds(spiral * 4. + cloud.xw * .52, t);
+        float arm = 3. * polar(spiral) + .82 * l + .54 * f;
+        vec3 hue = interference(arm * .3333333 + .38 * current);
+        float strand = pow(sat(.52 + .48 * sin(arm)), 4.);
+        float fine = pow(sat(.5 + .5 * sin(arm * 4. + 3.7 * l)), 8.);
+        float cusp = 1. - sat(r);
+        c = hue * (.16 + .61 * strand + .17 * fine + .17 * sq(l)) + .17 * interference(arm + 2.);
+        c += pearlLight * (.29 * fine + .11 * strand + .88 * pow(cusp, 3.) + 5.2 * bell(r / .158));
+        c *= coverage;
+        c += interference(3. * a - 2. * t + .45 * l) * (1.1 * rim + .32 * scattered);
+        c += pearlLight * .36 * rim;
+        c += pearlLight * (line(q.x * radius, 1.) + line(q.y * radius, 1.)) * edge(r / .117);
+        // Foreshortened rings pass behind, then in front of the fused body.
+        for (int j = 0; j < 3; j++) {
+            float k = float(j);
+            vec2 v = turn(q, k * TAU / 3. + .31 * t);
+            float delta = length(v * vec2(.71, 2.14)) - (1. + k * .042);
+            float visible = 1. - coverage * fall(-.1, .05, v.y);
+            c += mix(pigments[j], hot[j], .32) * visible * (.34 + .32 * cos(polar(v) - t * 2.)) *
+                 (line(delta * radius, 1.33) + .28 * line((delta + .048) * radius, .68));
+        }
+    }
+    if (i < 3 && coverage > 0.) {
+        // Light transport between the orbiters. Solid angle controls diffuse
+        // colour bleed and broadens the reflection as the globes approach.
+        vec3 face = normalize(n + vec3(.031 * f, .065 * current, .01));
+        vec3 eye = vec3(0, 0, 1);
+        for (int j = 0; j < 3; j++) {
+            if (i == j || cue.body[j].z < .1) continue;
+            vec3 d = vec3(cue.body[j].xy - body.xy, orbDepth(i) - orbDepth(j)) - n * radius;
+            float d2 = max(dot(d, d), 1.);
+            float solid = sat(sq(1.91 * cue.body[j].z) / d2);
+            vec3 light = d * inversesqrt(d2);
+            float cosine = sat(dot(face, light) + .16);
+            float glint = sat(dot(reflect(-eye, face), light));
+            float sharp = pow(glint, mix(i == 1 ? 151. : 41., 9., solid));
+            float wrap = sq(1. - h) * cosine;
+            c += hot[j] * sqrt(solid) * (.09 * cosine + .38 * wrap + sharp * (i == 1 ? 2.74 : .61)) *
+                 coverage;
+        }
+    }
+    return vec4(c, coverage) * fade;
+}
+
+vec3 orbits(vec2 q, float time) {
+    vec2 plane = turn(q, .34 - .23 * sin(angle)) * vec2(1., 1. / .67);
+    float r = length(plane), phi = polar(plane);
+    float gap = r - (236. + 15. * sin(2. * phi + angle)) * (1. + .125 * sin(phi));
+    if (abs(gap) > 85.) return vec3(0.);
+    vec3 result = vec3(0.);
+    for (int i = 0; i < 3; i++) {
+        vec4 body = cue.body[i];
+        float behind = mod(body.w - phi + TAU, TAU);
+        float ready = ramp(16., 47., body.z);
+        float alpha = ready * fall(.06, .12 + 2.55 * ready, behind) * ramp(0., .124, behind);
+        if (alpha <= 0.) continue;
+        float v = gap + sin(7. * phi + time * 1.12) * 3.;
+        float trace = line(v, 1.36) + .37 * edge(v / 8.);
+        result += pigments[i] * trace * alpha * .86;
+        for (int j = 0; j < 4; j++) {
+            float k = float(j);
+            float arch = (12. + 5. * k) * sin(behind * 3.1 + angle * 2. + k * 1.34) * sin(behind * 1.4);
+            float wave0 = cos(behind * 6.1 - angle * 3. + k);
+            result += hot[i] * (.44 + .39 * wave0) * alpha * line(v - arch, .63) * .59;
+        }
+    }
+    return result;
+}
+vec4 paint(vec2 p) {
+    vec2 q = p - center;
+    float r = length(q), theta = polar(q), time = tick * .024;
+    float t = age - 20.;
+    float inward = ramp(0., 18., age) * fall(18., 24., age);
+    float nova = age >= 20. ? fall(4., 58., t) : 0.;
+    float expansion = 1. - exp(-max(0., t) * .056);
+    float gap = r - 564. * expansion;
+    vec2 lens = turn(q, .4 * inward * edge(r / 217.));
+    vec2 u = center + lens - safeUnit(q) * (nova * 18. * bell(gap / 23.));
+    vec4 n = noise3((u + vec2(.37, 2.17) * tick) * .022, time);
+    vec4 gas = field(u + n.xy * 4.);
+    vec3 c = vec3(0.);
+    float alpha = 0.;
+    float tail = fall(1., 13., age);
+    float particleSpace = ramp(5., 34., cue.body[0].z);
+    if (gas.z + gas.w > .001) {
+        float grain = folds((u - gas.xy) * .031 + .92 * n.yw, time);
+        float h = max(0., gas.z * (.56 + .36 * grain + .19 * n.w));
+        h *= mix(.88, .57, ramp(7., 21., age));
+        float soot = sat(gas.w * (.49 + .42 * grain));
+        vec3 color = vec3(0.);
+        float sum = 1e-12;
+        for (int i = 0; i < 3; i++) {
+            vec2 v = p - cue.body[i].xy;
+            float w = sq(1. / (1. + dot(v, v) / 7812.)) * ramp(0., 16., cue.body[i].z);
+            color += pigments[i] * w;
+            sum += w;
+        }
+        color /= sum;
+        vec3 opal = interference(theta * 3. + .024 * r + time * 1.4 + 1.35 * grain);
+        float billow = folds((u - n.yw * 5.) * .063 + vec2(time, 1.7 * time), .81 * time);
+        float filament = sat(1. - abs(.34 * grain + .3 * billow) * 4.);
+        opal *= .26 + .64 * filament + .38 * sat(billow);
+        vec3 hue = mix(color, opal, ramp(11., 22., age));
+        c = hue * (sq(h) * .82 + .17 * soot * sq(.7 + .37 * grain)) + vec3(.038, .057, .122) * soot;
+        alpha = soot * .75;
+    }
+    if (cue.body[3].w > 0.) {
+        vec4 wake = litSmoke(p + 3.84 * n.zw);
+        float curl = folds((u - gas.xy) * .026 + .73 * n.wz, time);
+        float edgeLight = sat(.47 + .54 * curl + .25 * n.x);
+        float after = ramp(-1., 6., t);
+        float extinction = mix(.69, .31, after) * wake.a;
+        float strength = mix(.91, .51 * fall(20., 83., t) * ramp(107., 236., r), after);
+        vec3 colour = wake.rgb;
+        // Preserve saturated rims where all three concentrations overlap.
+        float mixedLight = min(colour.r, min(colour.g, colour.b));
+        colour -= mixedLight * vec3(.84, .86, .56) * after;
+        float gain = 1. / (1. + .36 * dot(colour, vec3(1.)));
+        c = c * (1. - extinction) + colour * (.18 + .91 * sq(edgeLight)) * gain * strength;
+        alpha = max(alpha, extinction);
+    }
+    if (tail > 0.) {
+        c += orbits(q, time) * tail;
+        c +=
+            stars(turn(q, .061 * time) / 18., time, .43) * .32 * particleSpace * tail * fall(153., 350., r);
+        float pull = bell((r - 67.) / 97.) * inward;
+        float strand = pow(sat(.49 + .36 * folds(q * .023 + n.yz, time) + .19 * n.x), 4.);
+        c += interference(theta * 3. + r * .032 + time) * pull * strand * .82;
+    }
+    if (age < 21.) {
+        // A stable back-to-front order matters during the last six ticks.
+        ivec3 order = ivec3(0, 1, 2);
+        vec3 depth = vec3(orbDepth(0), orbDepth(1), orbDepth(2));
+        if (depth.x < depth.y) {
+            order.xy = order.yx;
+            depth.xy = depth.yx;
+        }
+        if (depth.y < depth.z) {
+            order.yz = order.zy;
+            depth.yz = depth.zy;
+        }
+        if (depth.x < depth.y) order.xy = order.yx;
+        for (int j = 0; j < 3; j++) {
+            vec4 orb = globe(p, order[j], time);
+            c = c * (1. - .96 * orb.a) + orb.rgb;
+            alpha = max(alpha, orb.a);
+        }
+    }
+    if (age > 17.) {
+        vec4 fused = globe(p, 3, time);
+        c = c * (1. - .97 * fused.a) + fused.rgb;
+        alpha = max(alpha, fused.a);
+    }
+    if (nova > 0.) {
+        vec2 d = safeUnit(q);
+        float noise0 = folds(13. * d + vec2(.001 * r, .007 * gap), time);
+        float f = folds(q * .028 + n.xy, time * .71);
+        float R = gap - 6. * noise0;
+        float rays = pow(sat(.46 + .41 * noise0 + .23 * f), 4.);
+        float shell = r - expansion * (329. + 47. * noise0 + 22. * sin(9. * theta + f));
+        // Let compressed gas immediately ahead of the front extinguish
+        // background light. Leave the centre open once the shell has passed.
+        float gasFront = (.23 + .42 * sat(.66 + .29 * f + .42 * noise0)) * bell((R - 7.) / 36.);
+        alpha = max(alpha, nova * max(gasFront, .35 * bell(shell / 63.)));
+        vec3 hue = interference(theta * 3. - .013 * r + time * 1.7 + noise0);
+        c += hue * nova * (.17 + 1.04 * rays) * bell(shell / 53.) * sat(.62 + n.x + .23 * f);
+        for (int j = 0; j < 3; j++) {
+            float k = float(j);
+            float pulse = cos(theta * 5. + 2.0944 * k + .02 * r);
+            float current = R + 11. * k + 3. * pulse;
+            c += hot[j] * nova * (.25 + .24 * pulse) * (line(current, 1.53) + .34 * bell(current / 8.));
+        }
+        c += hue * bell((r - 144.) / 141.) * nova * rays * .68;
+        float impact = fall(0., 14., t);
+        c += pearlLight * (2.4 * bell(r / 89.) + 1.26 * line(q.y, 1.51) * edge(q.x / 257.)) * impact;
+    }
+    return vec4(c, alpha);
+}

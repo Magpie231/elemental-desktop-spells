@@ -2,7 +2,9 @@
 # Linux x86_64. Keep the release compatible with pre-glibc-2.43 systems.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out="$PWD/build"
+out=$(realpath -m "${ELEMENTAL_BUILD_DIR:-$PWD/build}")
+cargo_out=${CARGO_TARGET_DIR:-"$PWD/engine/target"}
+if [[ "$cargo_out" != /* ]]; then cargo_out="$PWD/engine/$cargo_out"; fi
 mkdir -p "$out"
 fetch() {
     local file=$1 url=$2 sha=$3
@@ -30,12 +32,8 @@ printf 'GROUP ( "%s" AS_NEEDED ( "%s" ) )\n' "$sys/lib/x86_64-linux-gnu/libm.so.
     done
     cargo build --release --locked -p spell-daemon --bin spell-ctl
 )
-make -C blender_pipeline/pyre_asm build/pyre
-(
-    cd blender_pipeline/pyre_asm
-    g++ -std=c++20 -O3 -ffast-math -fopenmp -L"$out/link" main.cpp build/pyre.o \
-        confluence.cpp confluence.S elements.cpp elements.S flame.S -o "$out/elemental-player" $(pkg-config --cflags --libs sdl2)
-)
+# A distinct link step keeps the standalone development binary intact.
+make -C blender_pipeline/pyre_asm package-player PLAYER="$out/elemental-player" LDFLAGS="-L$out/link"
 app=$(mktemp -d "$out/AppDir.XXXXXX")
 chmod 755 "$app"
 rsvg-convert -w 256 -h 256 packaging/elemental-spells.svg -o "$app/elemental-spells.png"
@@ -43,7 +41,7 @@ trap 'rm -rf "$app"' EXIT
 mkdir -p "$app/usr/"{lib,bin,share/doc}
 install packaging/AppRun "$app/"
 install -m644 packaging/elemental-spells.{desktop,svg} "$app/"
-install -s engine/target/release/spell-{daemon,ctl,overlay} "$app/usr/bin/"
+install -s "$cargo_out"/release/spell-{daemon,ctl,overlay} "$app/usr/bin/"
 install -s "$out/elemental-player" "$app/usr/bin/elemental-player"
 for dir in assets/0{0,1,2,3}_*/audio; do
     for wav in "$dir"/*.wav; do

@@ -1,4 +1,5 @@
 #pragma once
+#include "solar/solar.hpp"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -77,6 +78,16 @@ struct Orbit {
     std::array<Orb, 4> body{};
 };
 class Pyre {
+    std::unique_ptr<Solar> solar;
+    bool hostFlow = true;
+    uint32_t frameNumber = 0, takeSeed = 0;
+    int sustained = 0, idle = 1000, blast = -1;
+    float energy = 0;
+    Vec origin{}, axis{1, 0}, apparition{};
+    void furnace(Vec p, Vec motion);
+    void pressureWave(Vec p, int age);
+    void transport(Vec p, Vec motion, bool held);
+
     Orbit orbit;
     void orbitStep(Vec p, bool collapse);
     void drawOrbit();
@@ -92,13 +103,14 @@ class Pyre {
     void mote(const Spark& s);
     bool drawing = false;
     Vec previous{};
-    std::vector<Cell> a, b, wind;
+    std::vector<Cell> a, b;
     std::vector<float> pressure, scratch, divergence, heat, soot, red, green, blue;
     std::vector<Spark> sparks;
     std::vector<Ignition> bursts;
     std::vector<Layer> pyramid;
     std::vector<uint8_t> pixels;
     float random();
+    int hostSparks(int count, unsigned randomsPerSpawn);
     void advance();
     void stamp(Vec center, float size, Vec drift, float heat, float soot, float spin);
     void spark(Vec p, Vec v, float size, float life);
@@ -110,7 +122,37 @@ class Pyre {
 
   public:
     // Input positions use a 1280 x 720 reference canvas, top left origin.
-    Pyre(int gridWidth, int width, uint32_t seed);
+    Pyre(int gridWidth, int width, uint32_t seed, SolarDevice shared = {});
+    bool accelerated() const { return bool(solar); }
+    // Mirrors the exact zero-alpha endpoints in solar/common.glsl. This
+    // only retires an idle Wayland surface, never a running replay or hold.
+    bool faded() const {
+        if (!solar)
+            return false;
+        if (mode == Spell::Confluence)
+            return orbit.collapse >= 165;
+        return blast >= 0 ? blast >= 157 : idle >= 117;
+    }
+    uint64_t present(float peak, float white, bool hdr = true, float subframe = 0) {
+        return solar->present(peak, white, hdr, subframe);
+    }
+    void enableStage() { solar->enableStage(); }
+    void resolveTo(Scanout target, float peak, float white, float subframe) {
+        solar->resolveTo(target, peak, white, subframe);
+    }
+    SolarDevice handles() const { return solar->handles(); }
+    uint64_t preview(float subframe, float peak = 0, float white = 0) {
+        return solar->preview(subframe, peak, white);
+    }
+    const uint8_t* scRGB(bool transparent, float peak, float white, float subframe) {
+        return solar->scRGB(transparent, peak, white, subframe);
+    }
+    void desktop(uint8_t* dst) { solar->desktop(dst); }
+    void finish() {
+        if (solar)
+            solar->finish();
+    }
+    int width() const { return W; }
     void reset(uint32_t seed);
     Spell spell() const { return mode; }
     void select(Spell value, uint32_t s) {
@@ -120,6 +162,6 @@ class Pyre {
     void demo(int frame);
     void step(Vec pointer, bool held, bool ignite);
     const uint8_t* render(bool transparent = false, uint16_t* hdr = nullptr, float peak = 12.5f,
-                          float white = 2.5375f);
+                          float white = 2.5375f, float subframe = 0);
     int collapseAge() const { return orbit.collapse; }
 };

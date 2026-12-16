@@ -75,7 +75,8 @@ void Pyre::orbitStep(Vec pointer, bool collapse) {
         }
     }
     if (t == 20) {
-        for (int i = 0; i < 2048; i++) {
+        const int ejecta = hostSparks(2048, 5);
+        for (int i = 0; i < ejecta; i++) {
             float a = random() * tau, r = random(), speed = random();
             Vec ray = unit(a);
             float jet = powf(.5f + .5f * cosf(15 * a + sinf(a * 7)), 4);

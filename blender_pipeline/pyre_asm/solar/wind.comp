@@ -1,0 +1,141 @@
+#version 450
+#include "canvas.glsl"
+#include "gust.glsl"
+
+const vec3 jade = vec3(.044, 1.16, .64);
+const vec3 silver = vec3(.93, 1.32, 1.34);
+const vec3 brass = vec3(1.3, .94, .24);
+float density(vec2 p) {
+    vec4 f = field(p);
+    return f.w + .4 * f.z;
+}
+// Roll a loosely wound vortex off a wingtip. The spiral tapers as it turns
+// into the surrounding haze and the two ends shed with opposite circulation.
+vec4 tip(vec2 p, float t, float signX) {
+    vec2 q = p - wakeCenter(signX, t);
+    q.y *= 1.1;
+    q.x -= .18 * q.y;
+    vec4 n = noise3((q + vec2(0, t * 1.2)) * .022, t * .022);
+    q += n.zx * (1.9 + t * .153);
+    float r = length(q);
+    float fade = ramp(4., 23., t) * fall(24., 71., t) * fall(73., 172., r) * ramp(1., 18., r);
+    if (fade <= 0.) return vec4(0.);
+    float a = polar(q) * signX + .115 * t;
+    float swirl = 5.38 * log(1. + r * .023) + .061 * t * edge(r / 64.);
+    vec2 spin = turn(q, signX * (swirl + t * .058));
+    float f = folds(spin * .028, tick * .028);
+    float warp = folds(spin * .077 + vec2(.01 * t, .013 * t), .018 * tick);
+    float radius = abs(fract((a + swirl + .39 * f + .089 * warp + .28 * n.x) / TAU + .5) - .5) * r;
+    float wisps = sat(.38 + .63 * f + .12 * warp);
+    float bands =
+        .33 * bell(radius / 12.) * wisps + .21 * line(radius, 1.16) + .144 * line(radius - 6., .63);
+    bands += .098 * bell((radius - 16.) / 12.) * sat(.5 - .68 * warp);
+    float veil = (.51 * bell((radius - 4.) / 11.) + .13 * bell(r / 76.)) * sat(.84 - .42 * warp + .21 * f);
+    return vec4(mix(jade, silver, sat(.7 + .51 * f)) * bands * sat(.63 + .55 * f + .34 * warp), veil) *
+           fade;
+}
+vec4 paint(vec2 p) {
+    float t = max(age, 0.);
+    float z = tick * .023;
+    vec2 q = p - center;
+    vec2 plane = wingSpace(q);
+    float x = plane.x - 4. * t;
+    float u = x / 474.;
+    float bow = wingBend(u, t);
+    float dist = plane.y - bow;
+    float time = ramp(0., 5., t) * fall(14., 45., t);
+    float extent = fall(.71, 1.05, abs(u));
+    float blade = extent * time;
+    // The leading pressure lobe displaces the brush trail in two directions.
+    vec2 st = vec2((x - t * 14.) * .0053, dist * .056);
+    vec4 flute = noise3(st, z);
+    vec2 pushed = p - normal(axis) * (31. * blade * bell((dist + 13.) / 37.));
+    vec4 air = field(pushed);
+    vec2 v = air.xy;
+    vec2 uv = pushed - v * 1.33 - vec2(1.4, -1.61) * tick;
+    vec4 flow = noise3(uv * .022, z);
+    vec4 fine = noise3(uv * .078 + flow.xy, z * 1.8);
+    vec2 at = pushed + flow.yz * 3.74 + fine.zy * 1.57;
+    vec4 gas = field(at);
+    float smoke = gas.w + .45 * gas.z;
+    vec3 c = vec3(0.);
+    float alpha = 0.;
+    if (smoke > .001) {
+        // Multiple off-axis samples through the density produce cool shaded
+        // troughs and bright, silver forward scatter along the rolling edge.
+        float folds0 = folds(uv * .038 + .81 * flow.zw, z);
+        vec2 sun = vec2(-.42, -.91);
+        float h1 = density(at + sun * 2.7), h2 = density(at + sun * 7.5), h3 = density(at + sun * 21.);
+        float shadow = exp2(-(1.45 * h1 + .86 * h2 + .71 * h3));
+        float ripple = folds(uv * .115 + fine.xy, z * 1.6);
+        float rim = sat(.53 + 1.82 * (smoke - h1) + .27 * folds0 + .134 * ripple);
+        float gust = exp2(-abs(dist) * .013) * time;
+        float depth = max(0., smoke * (.83 + .36 * folds0 + .23 * ripple));
+        float opacity = 1. - exp2(-1.32 * depth);
+        vec3 scatter = mix(vec3(.051, .25, .31), silver, rim) * (.31 + .93 * rim) * shadow;
+        scatter += vec3(.04, .81, .49) * gust * sat(.75 + folds0) * (.5 + rim);
+        float sheen = pow(sat(.23 + .49 * ripple + .41 * folds0), 3.);
+        vec3 curlLight = silver * (.33 * sheen + .77 * max(0., smoke - h2));
+        c = (scatter + .53 * curlLight) * opacity;
+        alpha = opacity;
+        c += jade * .14 * gas.z * sat(1. + folds0);
+    }
+    vec4 volume = litSmoke(at);
+    float veins = folds(uv * .039 + flow.zw * .91, z + .5);
+    float gleam = sat(.61 + .57 * veins + .16 * flow.y);
+    c = c * (1. - .61 * volume.a) + volume.rgb * (.18 + .39 * gleam * gleam) +
+        .29 * jade * volume.a * max(0., veins + .32);
+    alpha = max(alpha, .97 * volume.a);
+    if (cue.body[3].z > .5 && t > 5. && t < 109.) {
+        // A grazing light picks out the lifted sleeves. Refract only their
+        // fringes with small eddies, leaving the face in deep shadow.
+        vec2 place = pushed + 2.74 * flow.yz + 1.17 * fine.zx;
+        vec4 spirit = spectre(place);
+        vec4 shadow = spectre(place - vec2(3.7, 5.9));
+        float lip = max(0., spirit.a - shadow.a);
+        float fade = sat(.76 + .46 * flow.x + .31 * fine.z);
+        float cut = sat(3.7 * spirit.a - 7. * spirit.g);
+        float cover = spirit.a * mix(fade, 1., cut);
+        vec3 light = mix(jade, silver, sat(.6 + veins)) * lip * sat(.92 + 1.47 * veins);
+        vec3 scatter = spirit.rgb * (.49 + .47 * flow.y + .31 * fine.z);
+        float spec = sq(sat(.16 + .97 * veins + .61 * fine.w));
+        c = c * (1. - cover) + fade * (light + scatter * (1. + 1.6 * spec));
+        alpha = max(alpha, max(cover, spirit.a * .74));
+    }
+    if (t > 0. && t < 67.) {
+        vec4 tips = tip(plane, t, 1.) + tip(plane, t, -1.);
+        c += tips.rgb;
+        alpha = max(alpha, tips.a);
+        if (abs(dist) < 190. && blade > 0.) {
+            float front = ramp(-1.17, -.31, u + (t - 5.) * .14) * fall(.51, 1.22, u - (t - 7.) * .19);
+            float phase = 5.3 * u - .18 * t;
+            float gap = dist - 9. * sin(phase) - 3. * flute.x;
+            float section = blade * front;
+            float crest = exp2(-abs(gap) * .083);
+            float wing = bell((gap - 24.) / 46.);
+            float glint = pow(sat(.52 + .38 * flute.z + .19 * flute.x), 3.);
+            c *= 1. - .79 * section * bell((gap - 11.) / 8.);
+            c += section * jade * (.69 * crest + .37 * wing * glint);
+            c += section * silver * (4.2 * line(gap, 1.3) + .66 * line(gap + 3.7, .56)) *
+                 (.73 + .64 * glint);
+            // Fine filaments trace intersecting stream surfaces, converging to
+            // a razor edge. Brightness scales with projected thickness.
+            for (int i = 0; i < 12; i++) {
+                float j = float(i);
+                float s = sin(phase * (1. + .023 * j) + j * 2.39996);
+                float sheet = (9. + j * 6.4) * s * (.43 + .57 * extent);
+                float loc = dist - sheet + flute.y * (.72 + .33 * j) - .97 * j;
+                float pulse = .5 + .5 * cos(4. * phase + .84 * j);
+                float weight = section * sq(pulse) * (.5 + .38 * s) * (.93 + .19 * flute.y);
+                float f = line(loc, 1.07 - .04 * j) + .33 * line(loc + 3., .52) + .062 * bell(loc / 8.);
+                vec3 tint = i == 11 ? brass : mix(jade, silver, float(i % 4) * .29);
+                c += weight * f * tint;
+            }
+            // The travelling knot leads the stroke and throws a short fan.
+            float lead = (u - (.136 * t - .95));
+            c += silver * section * bell(lead / .21) * (.37 * bell(gap / 27.) + 4. * bell(gap / 4.8));
+            alpha = max(alpha, section * max(.92 * wing, .73 * bell((gap + 6.) / 19.)));
+        }
+    }
+    return vec4(c, alpha);
+}

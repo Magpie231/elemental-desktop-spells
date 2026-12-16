@@ -1,0 +1,250 @@
+#version 450
+#include "common.glsl"
+#include "field.glsl"
+#include "gust.glsl"
+layout(local_size_x = 128) in;
+#include "cloud.glsl"
+#include "drops.glsl"
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    Mote m = motes[id];
+    uint key = hash(id + seed);
+    // A rotating set of slots replaces a serial CPU allocator. At impact, the
+    // blast adds new ejecta while earlier motes are swept into the front.
+    uint birth = uint(tick) * 1536u;
+    uint rank = (id - birth) & 131071u;
+    bool orbit = spell == 4;
+    float t = orbit ? age - 20. : age;
+    bool eruption = t == 0.;
+    uint spawn = 0u;
+    if (orbit)
+        spawn = age < 20. ? 683u : age < 103. ? 449u : 0u;
+    else if (age < 0. && held)
+        spawn = spell == 1 ? uint(390. + 1050. * energy) : spell == 2 ? 160u : 360u;
+    else if (age >= 0.) {
+        if (spell == 1) spawn = age < 16. ? 720u : age < 67. ? 86u : 0u;
+        if (spell == 2) spawn = age < 18. ? 550u : age < 47. ? 62u : 0u;
+        if (spell == 3) spawn = age < 27. ? 510u : age >= 36. && age < 58. ? 49u : 0u;
+        if (spell == 0) spawn = age < 69. ? 390u : 0u;
+    }
+    // Start on the other side of the ring to avoid overwriting the burst
+    // with next frame's continuous emissions.
+    bool burst = eruption && ((rank + 60000u) & 131071u) < (spell == 1   ? 28500u
+                                                            : spell == 4 ? 27500u
+                                                            : spell == 3 ? 4300u
+                                                                         : 1800u);
+    if (rank < spawn || burst) {
+        uint h = hash(key ^ uint(tick));
+        vec4 a = vec4(rand(h), rand(h + 1), rand(h + 2), rand(h + 3));
+        vec4 b = vec4(rand(h + 4), rand(h + 5), rand(h + 6), rand(h + 7));
+        float phi = a.x * TAU;
+        vec2 dir = unit(phi), side = normal(dir);
+        float z = b.w;
+        float tint = b.z;
+        float radius = .26 + 1.35 * fourth(a.w);
+        float power = (.01 + .75 * fourth(b.y)) * (.28 + .72 * z);
+        float lifeSpan = 19. + 61. * b.x;
+        vec2 p = pointer - motion * a.z + dir * sqrt(a.y) * 23.;
+        vec2 v = dir * (.32 + 3.75 * a.y) + motion * (.07 + .14 * b.z);
+        float family = float(spell);
+        if (spell == 1) {
+            if (age < 0.) {
+                p += vec2((a.z - .5) * 816., 99. * a.x - 50.) * energy;
+                v.y -= 1. + 4. * z;
+                v.x += 2.5 * sin(p.x * .05 + tick * .16);
+                power *= .82;
+                // Low-mass cinders catch the updraft while the larger
+                // incandescent fragments retain their ballistic motion.
+                if (b.y < .42) {
+                    family = 8.;
+                    radius = .128 + .34 * sq(a.w);
+                    power = 1.35 * (.054 + .53 * sq(b.y / .42)) * (.42 + .58 * z);
+                    v = .77 * v - vec2(0., 1.14 * (1.5 + 3. * b.x));
+                    lifeSpan = 19. + 43. * b.x;
+                }
+            } else {
+                float petal = pow(.5 + .5 * cos(13. * phi + .85 * sin(5. * phi)), 5.);
+                float r = wave(age);
+                p = center + dir * (burst ? 18. + a.y * 63. : (r * .8 + 13.) * (.72 + .31 * a.z));
+                v = dir * (4. + sq(a.z) * (21. + 16. * petal)) + side * (2. + 6. * b.x);
+                v *= .24 + 1.1 * z;
+                v += dir * (petal * 13.) - side * 4.3 * b.z;
+                float spoke = .5 + .5 * sin(19. * phi + .8 * cos(7. * phi));
+                power *= .37 + .76 * sq(spoke);
+                if (!burst) {
+                    v *= .36;
+                    lifeSpan *= .68;
+                }
+                power *= .92;
+                if (age >= 16.) {
+                    p = center + dir * (18. + 470. * pow(a.y, .7));
+                    v = dir * (.32 + 2.3 * a.z) - vec2(0, 1.4 + 2.23 * b.x);
+                    lifeSpan = 19. + 54. * b.x;
+                    radius = .37 + 1.63 * fourth(a.w);
+                    power *= 2.62;
+                    tint *= .27;
+                    family = 5.;
+                }
+                if (a.w > .989) {
+                    radius *= 1.55;
+                    power *= 1.3;
+                    lifeSpan *= 1.25;
+                }
+            }
+        } else if (spell == 3) {
+            radius = .34 + 2.96 * fourth(a.w);
+            power *= .86;
+            lifeSpan = 15. + 46. * b.x;
+            if (age >= 0.) {
+                float spike = .5 + .5 * sin(11. * phi + 1.28 * sin(4. * phi));
+                float r = 45. + (250. + 23. * cos(phi * 5.)) * (1. - exp(-age * .067));
+                float e = .43 + (.56 + .44 * cos(3. * phi)) * sq(spike) + .21 * cos(7. * phi);
+                p = center + vec2(r * dir.x, .29 * r * dir.y - max(0., age * (14. - .32 * age)) * e);
+                v = vec2(dir.x * (2.8 + 7.6 * a.z), 3. * dir.y - (2. + 13. * a.y) * (.44 + .88 * e));
+                lifeSpan = 34. + 63. * b.x;
+                if (age >= 36.) {
+                    // Water flung off the much narrower rebound jet.
+                    float dt = age - 34.;
+                    float y = dt * (16.8 - .397 * dt);
+                    p = center + vec2(6. * sin(.16 * dt) + dir.x * 13., -y + dir.y * 11.);
+                    v = vec2(dir.x * (.43 + 4.8 * a.z), (.61 + .4 * a.w) * (.72 * dt - 13.));
+                    lifeSpan = 49. + 24. * b.x;
+                    tint = .45 + .18 * dir.y;
+                    power *= 1.13;
+                }
+                v += dir * b.x * 2.2;
+            }
+        } else if (spell == 2) {
+            float u = 2. * a.x - 1.;
+            if (age >= 18.) {
+                float spin = a.x > .5 ? 1. : -1.;
+                vec2 arm = dir * (33. + a.z * 67.);
+                vec2 local = wakeCenter(spin, age) + arm;
+                p = center + axis * local.x + normal(axis) * local.y;
+                v = -spin * normal(axis * dir.x + normal(axis) * dir.y) * (4. + 10. * a.y);
+                lifeSpan = 23. + 49. * b.x;
+            } else if (age >= 0.) {
+                p = center + axis * (u * 424. + age * 4.) +
+                    normal(axis) * ((1. - u * u) * (116. - age * 6.) - 47. + a.y * 48.);
+                v = axis * (4. + 24. * a.y) + normal(axis) * (9. * u - 5. + 12. * (a.z - .5));
+            }
+            radius = .28 + 2.1 * fourth(a.w);
+            if (a.w > .978) {
+                family = 6.;
+                radius += .43 + 2.17 * b.y;
+                power = .144 + .65 * z;
+            }
+            power *= .69;
+        } else if (spell == 0) {
+            if (age >= 0.) {
+                float u = 2. * a.x - 1.;
+                float sideSign = a.z < .5 ? -1. : 1.;
+                float w = 124. * ramp(0., 16., age) * fall(47., 76., age);
+                p = center + vec2(sideSign * (1. - u * u) * w, u * 224.);
+                v = dir * 3. + vec2(sideSign * (1. + 11. * a.y), u * 7.);
+            }
+            power *= 1.28;
+        } else {
+            int i = t < 0. ? int(id % 3u) : 3;
+            vec4 body = cue.body[i];
+            power *= ramp(1., 21., body.z);
+            p = body.xy + dir * (body.z * (.8 + .42 * a.y));
+            v = side * (1. + 4. * b.y) + dir * (.14 + 3. * a.z);
+            tint = i == 3 ? floor(a.z * 6.) : float(i);
+            if (burst) {
+                p = center + dir * sqrt(a.y) * 68.;
+                v = dir * (5. + sq(a.z) * (23. + 13. * fourth(.5 + .5 * cos(15. * phi)))) + side * 4.;
+                power *= 1.27;
+            }
+        }
+        m.state = vec4(p, lifeSpan, lifeSpan);
+        m.dynamics = vec4(v, radius, tint);
+        m.optics = vec4(phi, z, power, family);
+    }
+    if (m.state.z <= 0.) return;
+    vec2 p = m.state.xy;
+    vec2 v = m.dynamics.xy;
+    vec2 air = field(p).xy;
+    float weight = m.optics.y;
+    float drag = mix(.044, .009, weight);
+    if (spell == 3) {
+        v += .006 * (air - v);
+        v.y += .46 + .15 * weight;
+        if (age >= 0.) {
+            float floorY = center.y + 138. * (m.dynamics.w - .45);
+            if (p.y + v.y > floorY && v.y > 0.) {
+                if (p.y <= floorY + 3. && age < 118.) {
+                    vec2 pos = impactPoint(vec2(p.x - center.x, (floorY - center.y) * foreshorten));
+                    if (all(greaterThanEqual(pos, vec2(0.))) &&
+                        all(lessThan(pos, vec2(float(sideLength))))) {
+                        float mass = sq(m.dynamics.z) * m.optics.y;
+                        float momentum = clamp(v.y * mass, 0., 128.);
+                        uint tile = uint(pos.y) * sideLength + uint(pos.x);
+                        atomicAdd(impacts[tile], uint(237. * momentum));
+                    }
+                }
+                // Spend energy on impact. Keep the youngest beads for one skip.
+                if (p.y > floorY + 9. || v.y < 4. || m.optics.w == 7.)
+                    m.state.z = 0.;
+                else {
+                    m.state.y = floorY;
+                    v *= vec2(.64, -.34);
+                    m.optics.w = 7.;
+                    m.state.z = min(m.state.z, 19.);
+                    m.dynamics.z *= .71;
+                }
+            }
+        }
+    } else {
+        v += drag * (air - v);
+        if (spell == 1) {
+            v.y += .025 + .101 * weight;
+            if (m.optics.w == 8.) {
+                vec2 wisp = noise3(p * .028 + vec2(0., .12 * tick), .03 * tick).xz;
+                v += .041 * (air - v) + .46 * wisp;
+                v.y -= .153 + .044 * weight;
+            }
+            if (age >= 0. && age < 35.) {
+                vec2 d = p - center;
+                float front = bell((length(d) - wave(age)) * .014);
+                float resist = mix(.13, 1., sq(m.optics.y));
+                v += safeUnit(d) * (5.3 * front * resist);
+                if (m.optics.w == 5.) v *= .962;
+            }
+        } else if (spell == 2) {
+            v += axis * .115 + normal(axis) * .29 * cos(.21 * tick + m.optics.x);
+            if (age >= 6.) {
+                v += .078 * fall(53., 87., age) * (air - v);
+                // Lift on a tumbling leaf changes sign when the fold rolls
+                // through the wind. Its attitude also controls the silhouette.
+                if (m.optics.w == 6.) {
+                    float theta = m.optics.x + tick * .087;
+                    vec2 lift = normal(unit(theta));
+                    float force = dot(air - v, lift);
+                    v += lift * clamp(.094 * force, -1.57, 1.57);
+                    v.y += .172;
+                }
+            }
+        } else if (spell == 0 && age >= 0.) {
+            // Particles swing into the tear just before it seals. Kill them
+            // inside the shadow so the event stays black against the sky.
+            vec2 inward = center - p;
+            float radius = length(inward);
+            float pull = ramp(43., 62., age) * fall(65., 83., age);
+            float open = ramp(2., 18., age) * fall(48., 77., age);
+            float influence = fall(155., 411., radius);
+            vec2 dir = safeUnit(inward);
+            v += influence * ((.08 + .36 * open) * normal(dir) + pull * (dir * 2.28 - .071 * v));
+            if (radius < 39. * open) m.state.z = 0.;
+        } else if (orbit && age >= 0. && age < 20.)
+            v = .88 * v + .041 * (center - p);
+        else
+            v += .23 * noise3(p * .012, tick * .04).yw;
+    }
+    m.dynamics.xy = clamp(v, vec2(-48.), vec2(48.));
+    m.state.xy += m.dynamics.xy;
+    m.state.z -= 1.;
+    if (any(lessThan(m.state.xy, vec2(-72.))) || any(greaterThan(m.state.xy, canvas + 72.))) m.state.z = 0.;
+    motes[id] = m;
+}

@@ -1,20 +1,70 @@
 # engine/
 
-## Unified assembly runtime · v0.2.1
+## Solar preview
 
-`spell-overlay` now uses [the assembly renderer](../blender_pipeline/pyre_asm/README.md)
-by default. The Rust client owns the Wayland surface, subscribes to pointer data during
-casts and wheel selection and destroys the surface at idle. The new HDR path blits the shared
-renderer’s premultiplied FP16 image through Vulkan. Its fallback uses three
-Wayland SHM buffers with wp_viewporter. The old Vulkan rift renderer remains
-available with `--legacy` and in its original `--offscreen` test harness.
-For exports of the shipping effects use the AppImage’s `--render`.
+`spell-overlay` hosts [Pyre and Solar](../blender_pipeline/pyre_asm/README.md).
+The Rust client owns the click-through Wayland layer. It subscribes to the
+pointer while casting or choosing a spell and unmaps the layer at idle.
+The C++ renderer borrows the device and graphics/compute queue on the same
+thread. The presenter drains that queue before releasing its views. Keep
+the device alive until both the presenter and simulation have been dropped.
+The archived rift uses `--legacy` and the original `--offscreen` harness.
+Use the player’s `--render` for current visuals.
 
-Add GNU Make, g++ with C++20 and OpenMP, GNU binutils, SDL2 development
-headers and pkg-config to the dependencies below. Run Cargo from this
-directory for the local shaderc configuration. The shared library is built
-by `spell-overlay/build.rs`. Build the standalone player with
-`make -C ../blender_pipeline/pyre_asm`.
+For a source build add GNU Make, g++ with C++20 and OpenMP, binutils,
+pkg-config, Python 3, `libshaderc1`, `libvulkan-dev` and `libsdl2-dev` to
+the dependencies below. Run Cargo from `engine/` for its shaderc configuration.
+`spell-overlay/build.rs` builds the shared static archive. It embeds the
+same SPIR-V as `make -C ../blender_pipeline/pyre_asm`. Shader compilation
+and the development headers are only needed at build time.
+
+### Desktop settings
+
+These environment variables apply before starting the AppImage with
+`--desktop`. For a separate `--overlay` process pass `--hdr` explicitly.
+
+| Setting | Effect |
+| --- | --- |
+| `SPELL_RENDERER=auto` | Prefer Solar on a compatible discrete Vulkan 1.3 GPU. `solar` requires acceleration. `cpu` selects the original x86-64-v3 renderer. |
+| `SPELL_HDR=auto` | Choose between premultiplied scRGB and Vulkan SDR using the output description. `on` prefers scRGB regardless of the reported range. `sdr` requests Vulkan SDR and `off` selects the 720p shared-memory path. |
+| `SPELL_HZ=auto` | Request 120 image slots per second for Solar with Vulkan presentation on outputs reporting ≥119 Hz, otherwise 60. Override with `60` or `120` to disable adaptation. The simulation always ticks at 60 Hz. |
+| `SPELL_WIDTH` | Shade at the hero output width rounded down to 16 pixels, clamped to 1280 through 3840. A smaller explicit multiple of 16 saves fill cost. |
+| `SPELL_GRID=1280` | Coarse simulation width, multiple of 16 between 320 and 1920. All internal canvases are 16∶9. |
+| `SPELL_VOLUME=auto` | Select a stable smoke tier on startup. Explicit options are `low`, `medium`, `high`, `ultra` and `off`. |
+| `SPELL_SPIRITS=on` | Set `off` to keep the smoke and omit its figures. Volume off also removes the figures. |
+| `SPELL_SOLVER=auto` | Prefer GPU projection. `host` uses the assembly grid with GPU shading. `gpu` requires the extra device descriptors when running Solar. |
+
+At matching dimensions the last compute pass writes directly into a
+writable scRGB swapchain image. Smaller surfaces and SDR use an FP16
+intermediate and blit. The wheel and CPU renderer upload at 1280×720.
+Three shared-memory buffers with wp_viewporter cover the final SDR fallback.
+The desktop renders a transparent surface and never reads other windows.
+On compatible outputs, `--peak-nits` and `--sdr-white-nits` configure
+`spell-overlay` in nits. The defaults are 1000 and 203 respectively.
+
+In automatic mode Solar requests the [Wayland output image description](https://wayland.app/protocols/color-management-v1)
+when opening the overlay. It prefers SDR if the target maximum is at or below
+the higher of the reported reference white and `--sdr-white-nits`. This keeps
+detail in the sun when a compositor accepts scRGB on an SDR output.
+With extra headroom or incomplete information, it prefers scRGB if supported.
+The overlay samples this description again on its next wake. Telemetry records
+`output_target_nits` and `output_reference_nits` when available. They describe
+the output signal. Physical display brightness is unmeasured.
+
+At 120 Hz in auto mode, [the overlay](spell-overlay/src/assembly/pacing.rs)
+temporarily skips the intermediate views when the client repeatedly spends
+an entire 8.33 ms slot working or waiting on Vulkan. A full step keeps its
+deadline. Recovery takes 45 consecutive frames below 4.17 ms with less than
+25 ms of presentation lag when fresh monotonic feedback is available.
+The wheel still renders at 60 Hz. This policy leaves player exports alone.
+
+The live telemetry file contains render and output sizes, refresh in
+millihertz, requested rate (`target_hz`), current scheduling rate
+(`render_hz`, zero while asleep), automatic transitions (`rate_changes`),
+actual backend, present mode, direct GPU path, native swapchain writes,
+intermediate-frame count and cast state. These are client observations.
+Use [the timing tools](../qa/solar/README.md) to
+distinguish render completion from compositor feedback.
 
 Live defaults use Side Back for the Konsole eight and Side Forward for
 `--element fire|water|wind|confluence`. Bare-desktop gestures are opt-in

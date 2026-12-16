@@ -1,0 +1,29 @@
+#version 450
+#define BUILD_TERRAIN
+#include "common.glsl"
+#include "field.glsl"
+#include "terrain.glsl"
+layout(local_size_x = 64) in;
+
+// The atlas is fixed for the lifetime of the player. Evaluate the seven
+// octaves once per column instead of once per pixel for every frame.
+float ridge(float x, float index) {
+    float flank = abs(2. * x - 1.);
+    float p = x * (6. + index * 5.6);
+    float shape = 0.;
+    float weight = .098;
+    for (int i = 0; i < 7; i++) {
+        float n = lattice(vec3(p, 5. + float(i) * 7., index * 31.)).x;
+        shape += weight * (1. - abs(n));
+        p = p * 2.079 + 3.73;
+        weight *= .49;
+    }
+    return skyline - .017 + .046 * index - (.049 + shape) * (.74 + flank * flank * 1.19);
+}
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= heights.length()) return;
+    float scale = terrainScale();
+    float x = (float(i) - terrainBorder * scale) / scale;
+    heights[i] = vec4(ridge(x, 0.), ridge(x, 1.), ridge(x, 2.), 0.);
+}

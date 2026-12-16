@@ -1,6 +1,10 @@
 #include "pyre.hpp"
+#include "solar/bins.hpp"
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
 #include <stdexcept>
 
 namespace {
@@ -87,16 +91,64 @@ Cell sampleCurl(float x, float y) {
 }
 } // namespace
 
-Pyre::Pyre(int gridWidth, int width, uint32_t s)
+Pyre::Pyre(int gridWidth, int width, uint32_t s, SolarDevice shared)
     : w(checkedWidth(gridWidth, 1920)), h(w * 9 / 16), W(checkedWidth(width, 3840)), H(W * 9 / 16),
-      scale(w / 1280.f), zoom(W / 1280.f), seed(s), a(w * h), b(w * h), wind(w * h), pressure(w * h),
-      scratch(w * h), divergence(w * h), heat(W * H), soot(W * H), red(W * H), green(W * H), blue(W * H),
-      pixels(W * H * 4) {
-    for (int x = W, y = H; x >= 8 && y >= 4; x /= 2, y /= 2)
-        pyramid.emplace_back(x, y);
+      scale(w / 1280.f), zoom(W / 1280.f), seed(s) {
+    const char* setting = std::getenv("SPELL_RENDERER");
+    std::string_view renderer = setting ? setting : "auto";
+    if (renderer != "cpu" && renderer != "solar" && renderer != "auto")
+        throw std::invalid_argument("SPELL_RENDERER must be auto, cpu or solar");
+    if (renderer != "cpu") {
+        try {
+            solar = std::make_unique<Solar>(w, W, shared, &curl(0, 0));
+            hostFlow = !solar->deviceGrid();
+        } catch (const std::invalid_argument&) {
+            throw;
+        } catch (const std::exception& error) {
+            if (renderer == "solar")
+                throw;
+            std::fprintf(stderr, "Solar: %s. Using assembly CPU renderer.\n", error.what());
+        }
+    }
+    if (!solar && shared.logical) {
+        // The CPU output borrowed by the compositor is always a 720p upload.
+        // Never retry without the caller's VkDevice and return a foreign image.
+        W = 1280;
+        H = 720;
+        zoom = 1;
+    }
+    if (hostFlow) {
+        a.resize(w * h);
+        b.resize(w * h);
+        pressure.resize(w * h);
+        scratch.resize(w * h);
+        divergence.resize(w * h);
+    }
+    if (!solar) {
+        heat.resize(W * H);
+        soot.resize(W * H);
+        red.resize(W * H);
+        green.resize(W * H);
+        blue.resize(W * H);
+        pixels.resize(W * H * 4);
+        for (int x = W, y = H; x >= 8 && y >= 4; x /= 2, y /= 2)
+            pyramid.emplace_back(x, y);
+    }
     curl(0, 0);
+    takeSeed = s;
 }
 void Pyre::reset(uint32_t s) {
+    if (solar)
+        solar->reset();
+    frameNumber = 0;
+    takeSeed = s;
+    sustained = 0;
+    idle = 1000;
+    blast = -1;
+    energy = 0;
+    origin = {};
+    axis = {1, 0};
+    apparition = {};
     tick = 0;
     orbit = {};
     seed = s;
@@ -112,26 +164,41 @@ float Pyre::random() {
 }
 
 void Pyre::advance() {
+    const Cell* atlas = &curl(0, 0);
 #pragma omp parallel
     {
+        // The forcing plane has exactly one consumer per row. Reuse a private
+        // cache line aligned strip (30 KiB maximum) across the worker's rows.
+        alignas(64) Cell wind[1920];
 #pragma omp for
         for (int y = 1; y < h - 1; y++) {
+            int v = y / scale;
+            const Cell* slow = atlas + wrap(0, v + 3 * tick);
+            const Cell* fast = atlas + wrap(0, 2 * v + 8 * tick);
             for (int x = 1; x < w - 1; x++) {
-                int i = y * w + x, u = x / scale, v = y / scale;
-                Vec eddy = curl(u + tick, v + 3 * tick).v;
-                Vec fine = curl(2 * u - tick, 2 * v + 8 * tick).v;
-                wind[i].v = eddy * .62f + fine * .32f;
+                int u = x / scale;
+                Vec eddy = slow[(u + tick) & (N - 1)].v;
+                Vec fine = fast[(2 * u - tick) & (N - 1)].v;
+                Vec air = {std::fma(eddy.x, .62f, fine.x * .32f), std::fma(eddy.y, .62f, fine.y * .32f)};
+                wind[x] = {air, 0, 0};
             }
-            if (mode != Spell::Fire)
+            if (mode == Spell::Wind) {
+                // Pin the reference FMA order through the vector tail.
+                // A one-ulp difference is amplified by advection.
+                Vec shift = heading * .25f;
+                for (int x = 1; x < w - 1; ++x) {
+                    Vec& air = wind[x].v;
+                    air = {std::fma(air.x, .45f, shift.x), std::fma(air.y, .45f, shift.y)};
+                }
+            } else if (mode != Spell::Fire) {
                 for (int x = 1; x < w - 1; x++) {
-                    auto& air = wind[y * w + x].v;
-                    air = air * (mode == Spell::Wind ? .45f : .68f);
+                    auto& air = wind[x].v;
+                    air = air * .68f;
                     if (mode == Spell::Water)
                         air.y += .66f;
-                    if (mode == Spell::Wind)
-                        air = air + heading * .25f;
                 }
-            pyre_advect(a.data(), b.data() + w * y, wind.data() + w * y, w, h, y, scale);
+            }
+            pyre_advect(a.data(), b.data() + w * y, wind, w, h, y, scale);
         }
 // Pressure projection reduces artificial compression at the flame front.
 #pragma omp for
@@ -163,6 +230,10 @@ void Pyre::stamp(Vec center, float size, Vec drift, float fuel, float ash, float
     center = center * scale;
     size *= scale;
     drift = drift * scale;
+    if (!hostFlow) {
+        solar->push({center.x, center.y, size, spin * scale, drift.x, drift.y, fuel, ash});
+        return;
+    }
     int top = std::max(1, int(center.y - size)), bottom = std::min(h - 2, int(center.y + size));
     int left = std::max(1, int(center.x - size)), right = std::min(w - 2, int(center.x + size));
     if (left > right)
@@ -178,6 +249,15 @@ void Pyre::spark(Vec p, Vec v, float size, float life) {
     s.tail.fill(p);
     sparks.push_back(s);
 }
+int Pyre::hostSparks(int count, unsigned randomsPerSpawn) {
+    // Skip whole emitter-only batches on Solar. random() hashes a counter,
+    // so reserve the same sequence for the following fluid source stamps.
+    // Each spawn consumes its arguments plus three samples in spark().
+    if (!solar)
+        return count;
+    seed += count * (randomsPerSpawn + 3u);
+    return 0;
+}
 void Pyre::emit(Vec p, Vec motion) {
     float speed = motion.length();
     float power = sat(speed / 24);
@@ -189,8 +269,7 @@ void Pyre::emit(Vec p, Vec motion) {
         float phase = (tick + t) * .31f;
         Vec trail = q + perp * (sinf(phase) * 9.f);
         Vec v = motion * (.02f + .07f * random());
-        stamp(trail, 21 + 14 * power + random() * 7, v, 1.63f + .58f * random(), .2f,
-              2.4f * sinf(phase));
+        stamp(trail, 21 + 14 * power + random() * 7, v, 1.63f + .58f * random(), .2f, 2.4f * sinf(phase));
         for (float sign : {-1.f, 1.f}) {
             Vec leaf = q + perp * (sign * (16 + 9 * cosf(phase) + random() * 14));
             stamp(leaf, 9 + 16 * random(), v + perp * (sign * 6), .7f + random(), .15f, sign * 5.2f);
@@ -202,10 +281,10 @@ void Pyre::emit(Vec p, Vec motion) {
         Vec q = p + perp * (53 * sinf(phase));
         stamp(q, 9 + random() * 8, motion * .12f + perp * (cosf(phase) * 4), 1.11f, .27f, 2.6f);
     }
-    for (int j = 0; j < 18 + power * 28; j++) {
+    const int embers = hostSparks(int(std::ceil(18 + power * 28)), 7);
+    for (int j = 0; j < embers; j++) {
         float s = random(), f = random();
-        Vec v =
-            dir(tau * random()) * (1 + random() * 5) + motion * (.04f + random() * .25f) + Vec{0, -2.4f};
+        Vec v = dir(tau * random()) * (1 + random() * 5) + motion * (.04f + random() * .25f) + Vec{0, -2.4f};
         spark(p - motion * f + perp * ((random() - .5f) * 39), v, .41f + 1.56f * s * s * s,
               25 + 70 * random());
     }
@@ -213,7 +292,8 @@ void Pyre::emit(Vec p, Vec motion) {
 void Pyre::erupt(Ignition s) {
     float t = s.age;
     if (t == 0) {
-        for (int j = 0; j < 1350; j++) {
+        const int ejecta = hostSparks(1350, 6);
+        for (int j = 0; j < ejecta; j++) {
             float f = random(), angle = tau * random(), r = random();
             float jet = powf(.5f + .5f * cosf(11 * angle + .82f * sinf(6 * angle)), 3);
             Vec ray = dir(angle);
@@ -252,8 +332,7 @@ void Pyre::erupt(Ignition s) {
         float a = phase + t * .024f;
         Vec radial = dir(a);
         float r = (205 + 10 * sinf(phase * 6) + 8 * sinf(phase * 13)) * (1 - expf(-t * .135f));
-        float f =
-            ease((t - 5) / 9) * ease((32 - t) / 14) * (.67f + .33f * sinf(phase * 9 + sin(phase * 4)));
+        float f = ease((t - 5) / 9) * ease((32 - t) / 14) * (.67f + .33f * sinf(phase * 9 + sin(phase * 4)));
         stamp(s.pos + radial * r, (8 + random() * 15) * f + 2, dir(a + tau / 4) * 12 + radial * 3,
               f * (.69f + .62f * random()), .11f * f, 1.4f * f);
     }
@@ -262,27 +341,61 @@ void Pyre::step(Vec p, bool held, bool ignite) {
     tick = (tick + 1) % N;
     p.x = std::clamp(p.x, 0.f, 1280.f);
     p.y = std::clamp(p.y, 0.f, 720.f);
-    advance();
+    const Vec motion = held && drawing ? p - previous : Vec{};
+    if (solar) {
+        frameNumber = (frameNumber + 1u) & 0xfffff;
+        if (blast >= 0)
+            blast = std::min(blast + 1, 1000);
+        // A freehand burst or recognised slash can happen without a
+        // button-up. Return to a live stroke once the front has passed.
+        if (held && !ignite && (!drawing || blast >= (mode == Spell::Wind ? 82 : 48))) {
+            sustained = 0;
+            blast = -1;
+        }
+        if (held) {
+            sustained = std::min(1 << 20, sustained + 1);
+            energy = ease((sustained - 6) / 88.f);
+            idle = 0;
+        } else {
+            idle = std::min(1000, idle + 1);
+        }
+    }
+    if (hostFlow)
+        advance();
     if (mode == Spell::Confluence)
         orbitStep(p, ignite);
     else if (held) {
         Vec v = drawing ? p - previous : Vec{};
         if (v.length() > 1)
             heading = v * (1 / v.length());
-        if (mode == Spell::Fire)
+        if (mode == Spell::Fire) {
             emit(p, v);
-        else
+            if (solar)
+                furnace(p, v);
+        } else
             channel(p, v);
     }
     drawing = held;
     previous = p;
-    if (ignite && mode != Spell::Confluence)
+    if (ignite && mode != Spell::Confluence) {
         bursts.push_back({p, 0, tau * random(), heading});
+        origin = p;
+        axis = heading;
+        blast = 0;
+    }
     for (auto& b : bursts)
         if (mode == Spell::Fire)
             erupt(b);
         else
             strike(b);
+    if (solar) {
+        // Emission recipes above still consume the deterministic host random
+        // stream. GPU motes have their own history and never require readback.
+        sparks.clear();
+        if (hostFlow && mode == Spell::Fire && blast >= 0 && blast < 42)
+            pressureWave(origin, blast);
+        transport(p, motion, held);
+    }
     for (Spark& s : sparks) {
         std::move_backward(s.tail.begin(), s.tail.end() - 1, s.tail.end());
         s.tail[0] = s.body.pos;
@@ -295,8 +408,7 @@ void Pyre::step(Vec p, bool held, bool ignite) {
     for (auto& b : bursts)
         ++b.age;
     std::erase_if(sparks, [](const Spark& s) { return s.age >= s.life; });
-    std::erase_if(bursts,
-                  [this](const Ignition& b) { return b.age >= (mode == Spell::Rift ? 98 : 72); });
+    std::erase_if(bursts, [this](const Ignition& b) { return b.age >= (mode == Spell::Rift ? 98 : 72); });
 }
 
 RGB Layer::at(float x, float y) const {
@@ -407,7 +519,9 @@ void Pyre::bloom() {
             }
     }
 }
-const uint8_t* Pyre::render(bool transparent, uint16_t* hdr, float peak, float white) {
+const uint8_t* Pyre::render(bool transparent, uint16_t* hdr, float peak, float white, float subframe) {
+    if (solar)
+        return solar->read(transparent, hdr, peak, white, subframe);
 // Bring sub-grid detail along with the rolling front. Distort sampling
 // coordinates first so hot emission and soot share the same silhouette.
 #pragma omp parallel for
@@ -485,8 +599,7 @@ const uint8_t* Pyre::render(bool transparent, uint16_t* hdr, float peak, float w
                     c = c * (1 / total);
                 } else {
                     Vec d = Vec{x / zoom, y / zoom} - orbit.center;
-                    float angle =
-                        atan2f(d.y, d.x) * 3 + orbit.angle * .7f + .008f * d.length() + .65f * t;
+                    float angle = atan2f(d.y, d.x) * 3 + orbit.angle * .7f + .008f * d.length() + .65f * t;
                     c = {.34f + .33f * cosf(angle), .17f + .16f * cosf(angle + 2.09f),
                          .57f + .54f * cosf(angle + 4.18f)};
                     e *= .76f;
@@ -496,16 +609,16 @@ const uint8_t* Pyre::render(bool transparent, uint16_t* hdr, float peak, float w
                 blue[i] = c.b * e;
             }
         } else if (mode == Spell::Fire)
-            pyre_radiance(heat.data() + y * W, red.data() + y * W, green.data() + y * W,
-                          blue.data() + y * W, W);
+            pyre_radiance(heat.data() + y * W, red.data() + y * W, green.data() + y * W, blue.data() + y * W,
+                          W);
         else {
             auto optics = mode == Spell::Wind    ? gale_scatter
                           : mode == Spell::Water ? tide_surface
                                                  : rift_emission;
             float* src = mode == Spell::Wind ? soot.data() : heat.data();
             int k = y * W, d = std::max(1, int(zoom * 1.7f));
-            optics(src + k, src + std::max(0, y - d) * W, src + std::min(H - 1, y + d) * W,
-                   red.data() + k, green.data() + k, blue.data() + k, W);
+            optics(src + k, src + std::max(0, y - d) * W, src + std::min(H - 1, y + d) * W, red.data() + k,
+                   green.data() + k, blue.data() + k, W);
         }
         for (int i = y * W; i < (y + 1) * W; i++) {
             pyramid[0].pixels[i] = {red[i], green[i], blue[i]};
@@ -551,8 +664,8 @@ const uint8_t* Pyre::render(bool transparent, uint16_t* hdr, float peak, float w
                 RGB bloom = pyramid[1].at(x * .5f - .25f, y * .5f - .25f);
                 RGB scatter = pyramid[4].at(x / 16.f - .46875f, y / 16.f - .46875f);
                 float alpha = 1.f - 1.f / (1.f + soot[i] * 1.5f);
-                float shade = std::clamp(.62f + soot[i] - soot[std::max(0, y - int(8 * zoom)) * W + x],
-                                         .09f, 1.2f);
+                float shade =
+                    std::clamp(.62f + soot[i] - soot[std::max(0, y - int(8 * zoom)) * W + x], .09f, 1.2f);
                 RGB smoke = RGB{.115f, .116f, .162f} * shade +
                             RGB{.17f * scatter.r, .056f * scatter.g, .014f * scatter.b};
                 float u = (x - W * .5f) / W, v = (y - H * .5f) / H;

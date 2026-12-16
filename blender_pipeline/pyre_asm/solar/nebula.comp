@@ -1,0 +1,70 @@
+#version 450
+#include "common.glsl"
+#include "field.glsl"
+#include "orbit.glsl"
+#define STORE_MASK
+#include "occupancy.glsl"
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+layout(binding = 13) uniform sampler3D past;
+layout(binding = 14, rgba16f) writeonly uniform image3D future;
+
+// The three channels carry elemental mass rather than colour. A fourth holds
+// excitation from the collision and the thin front passing through the wake.
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID), size = imageSize(future);
+    beginBrick();
+    bool inside = all(lessThan(id, size));
+    id = min(id, size - 1);
+    vec3 uv = (vec3(id) + .5) / vec3(size);
+    vec3 span = vec3(canvas, 496.);
+    vec3 p = uv * span - vec3(0., 0., 248.);
+    vec3 q = p - vec3(center, 0.);
+    float r = length(q);
+    float t = age - 20.;
+    vec3 outward = q / max(r, .5);
+    vec4 air = field(p.xy);
+    vec4 w = lattice((p - vec3(2.3, -1.5, 1.2) * tick) * .022);
+    vec4 f = lattice(p * .064 + vec3(-.09, .12, .07) * tick + 1.1 * w.wxy);
+    float gravity = ramp(0., 12., age) * fall(17., 22., age);
+    vec3 v = vec3(air.xy * .43, -p.z * .014) + 3.11 * w.xyz + 1.53 * f.wxy;
+    v.xy += normal(q.xy) * (.009 + .019 * gravity);
+    v -= .065 * gravity * q;
+    float front = (1. - exp2(-.083 * max(0., t))) * 384.;
+    float width = r - front;
+    if (t >= 0.) {
+        v += outward * fall(4., 37., t) * (13.1 * bell(width / 89.) + 5.1);
+        v.z += 1.98 * w.z;
+    }
+    vec4 mass = max(vec4(0.), textureLod(past, uv - v / span, 0.) * vec4(.971, .971, .971, .94) - .0014);
+    if (t >= 0.) {
+        mass *= mix(.98, .91, ramp(28., 58., t)) * (.51 + .49 * ramp(58., 199., r));
+    }
+    if (t <= 1.) {
+        for (int i = 0; i < 3; i++) {
+            vec4 b = cue.body[i];
+            if (b.z < 1.) continue;
+            vec3 d = vec3(p.xy - b.xy, p.z - orbDepth(i));
+            float radius = b.z * 1.16;
+            float shell = length(d) - (radius + 7. * w.z);
+            float gas = sat(.39 + .37 * f.y + .47 * w.x + .42 * air.w);
+            float deposit = bell(shell / (14. + radius * .27)) * ramp(0., 22., b.z) * gas;
+            mass[i] = min(1.7, mass[i] + deposit * .44);
+        }
+    } else if (t < 51.) {
+        // Corrugated, cooling shock that grows out of the fused core. The
+        // directional pattern persists while the shock expands in depth.
+        vec4 spokes = lattice(outward * 5.75 + vec3(7.1, 4.3, 4.) + w.xzy * .21);
+        float channel = width - front * (.17 * spokes.z + .123 * w.x + .057 * f.y) + 21.;
+        float amplitude = bell(channel / 31.) * fall(1., 46., t) * ramp(0., 6., t);
+        float filaments = sat(.24 + .47 * spokes.x + .59 * w.z + .57 * f.w);
+        vec3 knots =
+            .5 + .5 * cos(1.81 * spokes.w + outward.x * 4. + outward.y * 2.9 + vec3(0., 2.0944, 4.18879));
+        mass.xyz += sq(amplitude) * filaments * knots * knots * .139;
+        mass.w += amplitude * (.004 + .105 * filaments + .056 * abs(spokes.y));
+    }
+    float heat = min(mass.x + mass.y, mass.z + max(mass.x, mass.y));
+    mass.w += .054 * gravity * heat;
+    mass *= fall(179., 247., abs(p.z));
+    markBrick(inside && dot(mass, vec4(1., 1., 1., .21)) > .001, false);
+    if (inside) imageStore(future, id, min(vec4(2.), mass));
+}

@@ -1,0 +1,17 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(binding = 20, rgba16f) readonly uniform image2D moved;
+layout(binding = 22, r32f) uniform image2D pressure;
+layout(binding = 24, r32f) writeonly uniform image2D divergence;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(moved)))) return;
+    vec2 d = vec2(0.);
+    if (all(greaterThan(p, ivec2(0))) && all(lessThan(p, imageSize(moved) - 1))) {
+        d.x = imageLoad(moved, p + ivec2(1, 0)).x - imageLoad(moved, p - ivec2(1, 0)).x;
+        d.y = imageLoad(moved, p + ivec2(0, 1)).y - imageLoad(moved, p - ivec2(0, 1)).y;
+    }
+    imageStore(divergence, p, vec4(.5 * (d.x + d.y)));
+    imageStore(pressure, p, .72 * imageLoad(pressure, p));
+}

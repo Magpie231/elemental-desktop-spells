@@ -1,0 +1,105 @@
+#version 450
+#include "common.glsl"
+#include "field.glsl"
+#include "gust.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D coarse;
+layout(binding = 1) uniform sampler2D history;
+layout(binding = 3, rgba16f) writeonly uniform image2D fine;
+
+// The coarse grid solves pressure. This second grid preserves thin folds while
+// reconstructing the flow at up to 1080p. Midpoint backtrace and limited
+// reverse transport suppress the smearing of first-order advection.
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy), size = imageSize(fine);
+    if (any(greaterThanEqual(id, size))) return;
+    vec2 uv = (vec2(id) + .5) / size, p = uv * canvas;
+    float factor = 1280. / cue.setup.x;
+    vec4 base = textureLod(coarse, uv, 0.);
+    vec4 at = textureLod(history, uv, 0.);
+    vec2 v = mix(at.xy, base.xy * factor, .83);
+    vec2 drift = textureLod(history, uv - .5 * v / canvas, 0.).xy;
+    vec2 ray = p - center;
+    float r = length(ray);
+    float z = tick * .027;
+    vec2 n = noise3((p + vec2(0, tick * 2.3)) * .041, z).yz;
+    vec2 f = noise3((p - vec2(tick * 1.4, -tick * 3.7)) * .096, z * 1.32).wx;
+    float scale = spell == 1 ? 1.6 : spell == 3 ? .33 : .78;
+    vec2 u = mix(v, drift, .32) + scale * (n + f * .55);
+    float erase = 1.;
+    if (spell == 1 && age >= 0. && age < 50.) {
+        float distanceToFront = r - wave(age);
+        float impulse = bell(distanceToFront / 61.);
+        u += safeUnit(ray) * 24. * impulse;
+        erase = mix(.03, 1., ramp(-115., -7., distanceToFront));
+    }
+    if (spell == 4 && age >= 0. && age < 21.) u -= ray * .072;
+    float condensation = 0.;
+    float wake = 0.;
+    if (spell == 2 && age >= 0. && age < 93.) {
+        vec2 local = wingSpace(ray);
+        float x = (local.x - 4. * age) / 474.;
+        float gap = local.y - wingBend(x, age);
+        float blade = fall(.79, 1.07, abs(x)) * fall(5., 34., age);
+        u += axis * 1.53 * bell(gap / 62.) * blade;
+        // Counter-rotating wake pair with growing, finite cores. Apply the
+        // circulation to the transported fluid, not just the highlights.
+        float side = local.x > 3.28 * age ? 1. : -1.;
+        vec2 d = local - wakeCenter(side, age);
+        float core = 38. + age * .72;
+        float r2 = dot(d, d);
+        float fade = ramp(1., 12., age) * fall(31., 89., age) * fall(16800., 49400., r2);
+        wake = fade;
+        float spin = -side * core * 18. / (r2 + core * core);
+        vec2 travel = wakeCenter(side, age) - wakeCenter(side, age - 1.);
+        // Trace backwards along a circular arc instead of a tangent, which
+        // would expand the vortex each step. Recenter on its last position.
+        vec2 g = d - turn(d, -spin) + travel;
+        u = mix(u, axis * g.x + normal(axis) * g.y + .15 * u + 1.03 * n + .34 * f, fade);
+        // Condense short sections of the trailing sheet. The newest segment
+        // is dragged round the core before its material can evaporate.
+        vec4 breakup = noise3(local * .054 + vec2(tick * .11, .0), z);
+        condensation = fade * bell((d.x + .46 * d.y + 16. * breakup.x) * .036) * bell((d.y - 69.) / 43.) *
+                       sat(.31 + .86 * breakup.z + .31 * f.x);
+        condensation += blade * bell((gap + 9.) * .073) * .34 * sat(.42 + .69 * breakup.x);
+    }
+    if (spell == 1 || (spell == 2 && age >= 0. && age < 93.)) {
+        // Vorticity confinement limits loss of smaller eddies during
+        // resampling. Differentiate the curl magnitude in reference space.
+        if (at.w > .009 || condensation > .01) {
+            vec2 h = 1. / vec2(size);
+            vec2 east = textureLod(history, uv + vec2(h.x, 0.), 0.).xy;
+            vec2 west = textureLod(history, uv - vec2(h.x, 0.), 0.).xy;
+            vec2 north = textureLod(history, uv - vec2(0., h.y), 0.).xy;
+            vec2 south = textureLod(history, uv + vec2(0., h.y), 0.).xy;
+            vec2 ne = textureLod(history, uv + vec2(h.x, -h.y), 0.).xy;
+            vec2 nw = textureLod(history, uv - h, 0.).xy;
+            vec2 se = textureLod(history, uv + h, 0.).xy;
+            vec2 sw = textureLod(history, uv + vec2(-h.x, h.y), 0.).xy;
+            float curl = .5 * (east.y - west.y + north.x - south.x) / (h.x * canvas.x);
+            vec2 gradient =
+                vec2(abs(east.y - at.y + .5 * (ne.x - se.x)) - abs(at.y - west.y + .5 * (nw.x - sw.x)),
+                     abs(.5 * (se.y - sw.y) + at.x - south.x) - abs(.5 * (ne.y - nw.y) + north.x - at.x));
+            float confinement = spell == 1 ? .71 : .49;
+            u -= confinement * normal(safeUnit(gradient)) * clamp(curl, -2.5, 2.5);
+        }
+    }
+    vec2 pos = uv - u / canvas;
+    vec4 back = textureLod(history, pos, 0.);
+    vec2 rev = textureLod(history, pos + back.xy / canvas, 0.).zw;
+    vec2 high = max(base.zw, max(at.zw, back.zw));
+    vec2 corrected = clamp(back.zw + .37 * (at.zw - rev), vec2(0.), high);
+    vec2 residual = max(corrected * vec2(.962, .976) - vec2(.009, .002), 0.) * erase;
+    vec2 gas = mix(base.zw, max(base.zw, residual), spell == 3 ? .31 : spell == 2 ? .24 : .79);
+    if (spell == 2 && age >= 0.) {
+        vec2 supply = base.zw * (.78 - .53 * ramp(14., 56., age));
+        // Suppress repeated silhouettes from the unrolled projected sheet
+        // when it would fight the vortex trajectory. Diffuse that boundary.
+        supply *= 1. - .98 * wake;
+        vec2 trailing = mix(residual, max(.957 * back.zw - vec2(.01, .0029), 0.), .88 * wake);
+        vec2 sheet = mix(max(supply, trailing), mix(trailing, supply, .14), wake);
+        gas = sheet + vec2(.057, .175) * condensation;
+    }
+    if (spell == 1 && age >= 0.) gas *= erase;
+    imageStore(fine, id, vec4(clamp(u, vec2(-52.), vec2(52.)), gas));
+}

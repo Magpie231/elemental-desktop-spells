@@ -1,0 +1,53 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(binding = 20, rgba16f) readonly uniform image2D moved;
+layout(binding = 22, r32f) readonly uniform image2D pressure;
+layout(binding = 25, std430) readonly buffer Sources {
+    uint data[];
+};
+layout(binding = 26, rgba16f) writeonly uniform image2D coarse;
+
+vec4 read4(uint base) {
+    return uintBitsToFloat(uvec4(data[base], data[base + 1], data[base + 2], data[base + 3]));
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(coarse);
+    if (any(greaterThanEqual(p, size))) return;
+    if (any(equal(p, ivec2(0))) || any(equal(p, size - 1))) {
+        imageStore(coarse, p, vec4(0.));
+        return;
+    }
+    vec2 grad = vec2(imageLoad(pressure, p + ivec2(1, 0)).x - imageLoad(pressure, p - ivec2(1, 0)).x,
+                     imageLoad(pressure, p + ivec2(0, 1)).x - imageLoad(pressure, p - ivec2(0, 1)).x);
+    vec4 s = imageLoad(moved, p);
+    s.xy -= .5 * grad;
+
+    // A workgroup visits a shared, ordered list of nearby source discs.
+    uint tile = uint((p.y / 16) * (size.x / 16) + p.x / 16);
+    uint end = data[tile + 1];
+    for (uint i = data[tile]; i < end; i++) {
+        uint first = data[i];
+        vec4 source = read4(first);
+        vec2 delta = (vec2(p) - source.xy) / source.z;
+        float w = 1. - dot(delta, delta);
+        if (w > 0.) {
+            vec4 value = read4(first + 4);
+            w *= w;
+            s.xy += w * (.24 * (value.xy - s.xy) + normal(delta) * source.w);
+            float fuel = w * value.z;
+            s.z = min(2.8, max(s.z, fuel) + .041 * fuel);
+            s.w = min(1.5, s.w + w * value.w);
+        }
+    }
+    if (spell == 1 && age >= 0. && age < 42.) {
+        float scale = cue.setup.x / 1280.;
+        vec2 ray = vec2(p) - center * scale;
+        float r = sqrt(dot(ray, ray) + 1.);
+        float d = r / scale - wave(age);
+        s.xy += 11. * scale * sq(max(0., 1. - sq(d / 58.))) * ray / r;
+        s.zw *= sat(1. + d / 78.);
+    }
+    imageStore(coarse, p, s);
+}

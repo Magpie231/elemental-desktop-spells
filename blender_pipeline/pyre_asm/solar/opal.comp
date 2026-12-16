@@ -1,0 +1,60 @@
+#version 450
+#include "common.glsl"
+#include "orbit.glsl"
+#include "occupancy.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 15) uniform sampler3D substance;
+layout(binding = 16, rgba16f) writeonly uniform image2D projected;
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy), size = imageSize(projected);
+    if (any(greaterThanEqual(id, size))) return;
+    vec2 uv = (vec2(id) + .5) / vec2(size);
+    vec2 p = uv * canvas;
+    float dz = 1. / cue.body[3].w;
+    float shift = .28 + .43 * fract(52.982 * fract(dot(vec2(id), vec2(.06711056, .00583715))));
+    vec4 out0 = vec4(0.);
+    vec3 lightPos[3];
+    for (int i = 0; i < 3; i++)
+        lightPos[i] = vec3(cue.body[i].xy - p, orbDepth(i));
+    bool thin;
+    vec2 interval = occupied(uv, textureSize(substance, 0), thin);
+    // Advance by whole pairs to stay in phase with the sparse-ray step.
+    float skip = max(0., floor((interval.x / dz - shift) * .5));
+    for (float z = (shift + 2. * skip) * dz; z < interval.y;) {
+        vec3 q = vec3(uv, z);
+        vec4 m = textureLod(substance, q, 0.);
+        float density = dot(m, vec4(1., 1., 1., .21));
+        if (density < .002) {
+            z += dz * 2.;
+            continue;
+        }
+        vec3 glow = m.x * pigments[0] + m.y * pigments[1] + m.z * pigments[2];
+        float ax = (z - .5) * 496.;
+        vec3 lighting = vec3(0.);
+        if (age < 20.) {
+            for (int i = 0; i < 3; i++) {
+                float radius = cue.body[i].z;
+                vec3 r = lightPos[i] - vec3(0., 0., ax);
+                float dist2 = dot(r, r);
+                float edge0 = sat(sq(radius) * 2. / (dist2 + 1.));
+                lighting += hot[i] * edge0 * edge0;
+            }
+        } else {
+            vec3 d = vec3(p - center, ax);
+            float edge0 = sat(2.4 * sq(cue.body[3].z) / (1. + dot(d, d)));
+            lighting = pearlLight * edge0 * edge0;
+        }
+        // Sample the density between this voxel and the brightest region.
+        vec3 ray = vec3((center - p) / canvas, .5 - z);
+        vec4 path = textureLod(substance, q + .14 * ray, 0.);
+        float shadow = exp2(-dot(path, vec4(1.36, 1.36, 1.36, .28)));
+        float F = 1. - exp2(-density * dz * 7.85);
+        vec3 c = glow * (.11 + .61 * shadow + .39 * m.w) + lighting * (.19 + .32 * shadow) * density;
+        c += vec3(.29, .061, 1.24) * m.w * (.055 + .38 * shadow);
+        out0 += vec4(c / max(.002, density), 1.) * F * (1. - out0.a);
+        if (out0.a > .985) break;
+        z += dz;
+    }
+    imageStore(projected, id, out0);
+}

@@ -1,0 +1,17 @@
+#version 450
+#include "gas.glsl"
+layout(binding = 19) uniform sampler3D drift;
+layout(binding = 7, rgba16f) readonly uniform image3D pressure;
+layout(binding = 16, rgba16f) writeonly uniform image3D air;
+
+void main() {
+    ivec3 p = ivec3(gl_GlobalInvocationID), n = imageSize(air);
+    if (any(greaterThanEqual(p, n))) return;
+    vec3 v = texelFetch(drift, p, 0).xyz;
+    float h = imageLoad(pressure, p).x;
+    vec3 g = vec3(imageLoad(pressure, min(n - 1, p + X)).x,
+                  imageLoad(pressure, min(n - 1, p + Y)).x,
+                  imageLoad(pressure, min(n - 1, p + Z)).x) - h;
+    vec3 velocity = clamp(v - g, vec3(-52.), vec3(52.));
+    imageStore(air, p, vec4(velocity, clamp(h, -96., 96.)));
+}

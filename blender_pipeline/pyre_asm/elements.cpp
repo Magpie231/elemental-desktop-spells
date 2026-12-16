@@ -65,7 +65,8 @@ void Pyre::channel(Vec p, Vec motion) {
             }
         }
     }
-    for (int j = 0; j < (mode == Spell::Wind ? 6 : 20); j++) {
+    const int particles = hostSparks(mode == Spell::Wind ? 6 : 20, 7);
+    for (int j = 0; j < particles; j++) {
         Vec ray = unit(random() * tau);
         float f = random();
         spark(p - motion * random() + ray * random() * 24,

@@ -1,13 +1,22 @@
 //! The live player shares the same fixed-step simulation as the review player.
+mod pacing;
 use super::{ipc_thread, wl, Args, Inbox};
-use crate::{gpu::Gpu, hdr::Hdr};
+use crate::{
+    gpu::Gpu,
+    hdr::{ColorMode, Presenter},
+};
+use ash::vk::{Handle, Image};
 use serde_json::json;
 use spell_ipc::{now_ns, phase, sock, Msg, SPELL_CONFLUENCE, SPELL_KONSOLE_SUMMON};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 extern "C" {
     fn elemental_wheel(dst: *mut c_void, hdr: bool, peak: f32, white: f32, x: f32, y: f32, current: i32, hover: i32, seconds: f32) -> bool;
-    fn elemental_create() -> *mut c_void;
+    fn elemental_create(physical: *mut c_void, logical: *mut c_void, family: u32, width: i32, grid: i32) -> *mut c_void;
+    fn elemental_solar(p: *mut c_void) -> bool;
+    fn elemental_faded(p: *mut c_void) -> bool;
+    fn elemental_image(p: *mut c_void, peak: f32, white: f32, hdr: bool, subframe: f32) -> u64;
+    fn elemental_resolve_to(p: *mut c_void, image: u64, view: u64, signal: u64, peak: f32, white: f32, subframe: f32) -> bool;
     fn elemental_destroy(p: *mut c_void);
     fn elemental_reset(p: *mut c_void, spell: u32, seed: u32);
     fn elemental_step(p: *mut c_void, x: f32, y: f32, held: bool, ignite: bool) -> bool;
@@ -35,19 +44,100 @@ impl Drop for Simulation {
     }
 }
 const STEP: u64 = 1_000_000_000 / 60;
-pub fn run(args: &Args) -> Result<(), String> {
-    let sim = Simulation(unsafe { elemental_create() });
-    if sim.0.is_null() {
-        return Err("assembly initialization requires x86-64-v3 and available memory".into());
+
+// Nudge the wake-up phase toward the compositor's next repaint. Only a
+// matching, stable, monotonic clock may influence the deadline. Do not alter
+// the simulation step count or predict a button transition.
+fn align(next: u64, reference: Option<(u64, u64)>, interval: u64, lead: u64) -> u64 {
+    let Some((present, period)) = reference else { return next };
+    if lead == 0 || next.abs_diff(present) > 125_000_000 || period.abs_diff(interval) > 120_000 {
+        return next;
     }
+    let t = period as i64;
+    let diff = present as i64 - next as i64 - lead as i64;
+    let shift = (diff + t / 2).rem_euclid(t) - t / 2;
+    next.saturating_add_signed(shift.clamp(-400_000, 400_000))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{align, STEP};
+    const NEXT: u64 = 1_000_000_000;
+    const PERIOD: u64 = STEP / 2;
+    const LEAD: u64 = 5_400_000;
+    #[test]
+    fn ignores_stale_or_mismatched_feedback() {
+        for sample in [None, Some((NEXT - 125_000_001, PERIOD)), Some((NEXT, STEP)), Some((NEXT, 0))] {
+            assert_eq!(align(NEXT, sample, PERIOD, LEAD), NEXT);
+        }
+        assert_eq!(align(NEXT, Some((NEXT - 10_000_000, PERIOD)), PERIOD, 0), NEXT);
+    }
+    #[test]
+    fn follows_the_nearest_phase_gradually() {
+        for i in 1..=9 {
+            let aligned = NEXT + LEAD - i * PERIOD;
+            let adjust = |t| align(NEXT, Some((t, PERIOD)), PERIOD, LEAD);
+            assert_eq!(adjust(aligned), NEXT);
+            assert_eq!(adjust(aligned + 77_777), NEXT + 77_777);
+            assert_eq!(adjust(aligned - 31_123), NEXT - 31_123);
+            assert_eq!(adjust(aligned + 2_900_000), NEXT + 400_000);
+            assert_eq!(adjust(aligned - 3_000_000), NEXT - 400_000);
+        }
+    }
+}
+fn size_setting(name: &str, default: u32, min: u32, max: u32) -> Result<u32, String> {
+    let Ok(value) = std::env::var(name) else { return Ok(default) };
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (min..=max).contains(n) && n % 16 == 0)
+        .ok_or_else(|| format!("{name} must be a multiple of 16 in [{min}, {max}]"))
+}
+pub fn run(args: &Args) -> Result<(), String> {
     let mut wl = wl::Wl::connect(&args.hero)?;
     let mut info = wl.hero_info().ok_or("no outputs")?;
-    let gpu = if args.hdr == Some(false) {
-        None
+    let gpu = if args.hdr == Some(false) && !args.direct_sdr { None } else { Gpu::new().ok() };
+    // Drop order matters. The renderer borrows the live Vulkan device, and
+    // the presenter may still be using the renderer's FP16 output image.
+    let (physical, logical, family) = gpu.as_ref().map_or((0, 0, 0), |g| (g.pdev.as_raw(), g.device.handle().as_raw(), g.qfi));
+    let width = if gpu.is_none() || std::env::var("SPELL_RENDERER").as_deref() == Ok("cpu") {
+        1280
     } else {
-        Gpu::new().ok().filter(|g| g.colorspace_ext)
+        size_setting("SPELL_WIDTH", (info.w.clamp(1280, 3840) / 16) * 16, 1280, 3840)?
     };
-    let mut hdr = None;
+    let grid = size_setting("SPELL_GRID", 1280, 320, 1920)?;
+    let forced = match std::env::var("SPELL_HZ").as_deref() {
+        Ok("120") => Some(120),
+        Ok("60") => Some(60),
+        Ok("auto") | Err(_) => None,
+        _ => return Err("SPELL_HZ must be 60, 120 or auto".into()),
+    };
+    let lead = std::env::var("SPELL_LEAD_US")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(5400)
+        .min(20000)
+        * 1000;
+    let sim = Simulation(unsafe { elemental_create(physical as *mut c_void, logical as *mut c_void, family, width as i32, grid as i32) });
+    if sim.0.is_null() {
+        return Err("assembly renderer initialization failed".into());
+    }
+    let accelerated = unsafe { elemental_solar(sim.0) };
+    let width = if accelerated { width } else { 1280 };
+    use std::io::Write;
+    let mut trace = if let Some(path) = std::env::var_os("SPELL_CLIENT_TIMINGS") {
+        let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        writeln!(file, "frame,spell,half,begin,step,acquire,ready,queued,finish,hz").map_err(|e| e.to_string())?;
+        Some(file)
+    } else {
+        None
+    };
+    let mut presenter = None;
+    let mut luminance = wl::Luminance::default();
+    let mut midpoint = false;
+    let mut subframes = 0u64;
+    let mut cadence = pacing::Cadence::default();
+    let mut rate_changes = 0u64;
     let white = args.sdr_white_nits / 80.;
     let peak = args.peak_nits / 80.;
     if !white.is_finite() || !peak.is_finite() || white <= 0. || peak <= white || peak > 125. {
@@ -75,12 +165,10 @@ pub fn run(args: &Args) -> Result<(), String> {
     let mut telemetry = true;
     let mut use_gpu = gpu.as_ref();
     loop {
-        let timeout = if active {
-            next.saturating_sub(now_ns()).div_ceil(1_000_000) as i32
-        } else if telemetry {
-            0
-        } else {
-            -1
+        let timeout = if active { next.saturating_sub(now_ns()) } else { 0 };
+        let duration = libc::timespec {
+            tv_sec: (timeout / 1_000_000_000) as _,
+            tv_nsec: (timeout % 1_000_000_000) as _,
         };
         let mut fds = [
             libc::pollfd {
@@ -96,7 +184,12 @@ pub fn run(args: &Args) -> Result<(), String> {
         ];
         let mut count = 0u64;
         unsafe {
-            libc::poll(fds.as_mut_ptr(), 2, timeout);
+            libc::ppoll(
+                fds.as_mut_ptr(),
+                2,
+                if active || telemetry { &duration } else { std::ptr::null() },
+                std::ptr::null(),
+            );
             libc::read(fd, (&mut count as *mut u64).cast(), 8);
         }
         wl.pump()?;
@@ -160,6 +253,8 @@ pub fn run(args: &Args) -> Result<(), String> {
                 unsafe {
                     elemental_reset(sim.0, id as u32, event.seed);
                 }
+                // A different scene has no previous tick to extrapolate.
+                midpoint = false;
                 current = Some(id);
                 telemetry = true;
                 held = false;
@@ -198,20 +293,33 @@ pub fn run(args: &Args) -> Result<(), String> {
             tail = 0;
         }
         if active && tail == 0 && wheel.is_none() {
-            hdr.take();
+            presenter.take();
             wl.hide();
             active = false;
+            cadence = pacing::Cadence::default();
             current = None;
             subscribe(false);
             telemetry = true;
         }
         if !active && (tail > 0 || wheel.is_some()) {
             if let Some(g) = use_gpu {
+                let mode = if args.direct_sdr {
+                    ColorMode::SdrOnly
+                } else if accelerated && args.hdr.is_none() {
+                    luminance = wl.luminance()?;
+                    if luminance.use_sdr(args.sdr_white_nits) {
+                        ColorMode::PreferSdr
+                    } else {
+                        ColorMode::PreferScRgb
+                    }
+                } else {
+                    ColorMode::PreferScRgb
+                };
                 let (d, s, i) = wl.show()?;
                 info = i;
-                match Hdr::open(g, d, s, i.w, i.h) {
+                match Presenter::open(g, d, s, i.w, i.h, accelerated, mode) {
                     Ok(view) => {
-                        hdr = Some(view);
+                        presenter = Some(view);
                     }
                     Err(e) => {
                         eprintln!("spell-overlay: {e}, selecting SDR");
@@ -220,19 +328,33 @@ pub fn run(args: &Args) -> Result<(), String> {
                     }
                 }
             }
-            if hdr.is_none() {
+            if presenter.is_none() {
                 info = wl.show_assembly()?;
             }
             subscribe(true);
             active = true;
             telemetry = true;
             next = now_ns();
+            midpoint = false;
         }
+        let target = if accelerated && presenter.is_some() {
+            forced.unwrap_or(if info.refresh_mhz >= 119_000 { 120 } else { 60 })
+        } else {
+            60
+        };
+        let fast = target == 120 && !cadence.limited && wheel.is_none();
+        let hz = if fast { 120 } else { 60 };
         if telemetry {
-            let stats = json!({"renderer":"assembly","state":if active{"awake"}else{"asleep"},
+            let stats = json!({"renderer":if accelerated{"solar"}else{"assembly"},"state":if active{"awake"}else{"asleep"},
                 "wheel":wheel.as_ref().map(|w|json!({"hover":w.hover,"current":w.current,"center":w.center})),
                 "inhibited":inhibited,"frames":frames,"casts":casts,"spell":current,
-                "output_px":[info.w,info.h],"hdr":hdr.is_some(),"render_px":[1280,720]});
+                "output_px":[info.w,info.h],"output_mhz":info.refresh_mhz,"hdr":presenter.as_ref().is_some_and(|v|v.hdr),
+                "output_target_nits":luminance.target,"output_reference_nits":luminance.reference,
+                "render_px":[width,width*9/16],"grid_px":[grid,grid*9/16],"direct":accelerated && presenter.is_some(),
+                "native":presenter.as_ref().is_some_and(|v|v.native(width)),
+                "present_mode":presenter.as_ref().map_or("shm",|p|if p.mailbox{"mailbox"}else{"fifo"}),
+                "target_hz":target, "render_hz":if active { hz } else { 0 },
+                "rate_changes":rate_changes,"subframes":subframes});
             let _ = std::fs::write(sock::runtime_dir().join("overlay_telemetry.json"), stats.to_string());
             telemetry = false;
         }
@@ -244,8 +366,17 @@ pub fn run(args: &Args) -> Result<(), String> {
         // aging a latched orbit or injecting cursor motion into its wake.
         if wheel.is_some() {
             next = now + STEP;
+            midpoint = false;
         }
+        let mut fraction = 0.;
         while next <= now && tail > 0 {
+            if fast && midpoint {
+                fraction = 0.5;
+                next += STEP - STEP / 2;
+                midpoint = false;
+                continue;
+            }
+            fraction = 0.;
             let stroke = held || now < trace_until;
             let ignite = hit.is_some();
             let [x, y] = hit.take().unwrap_or(pointer);
@@ -256,31 +387,83 @@ pub fn run(args: &Args) -> Result<(), String> {
             }
             if stroke {
                 tail = 270;
+            } else if accelerated && unsafe { elemental_faded(sim.0) } {
+                // The fixed-step shader envelope has reached exactly zero.
+                // Drop the layer instead of blitting many transparent frames.
+                tail = 0;
             } else {
                 tail -= 1;
             }
-            next += STEP;
+            midpoint = fast;
+            next += if fast { STEP / 2 } else { STEP };
         }
-        if let Some(view) = &hdr {
-            if let Err(e) = view.present(|dst| match &wheel {
-                Some(w) => w.draw(dst.cast(), true, peak, white, now),
-                None => unsafe { elemental_hdr(sim.0, dst, peak, white) },
-            }) {
+        if wheel.is_none() && tail == 0 {
+            next = now;
+            continue;
+        }
+        if wheel.is_none() && presenter.as_ref().is_some_and(|v| v.mailbox) {
+            let period = if target == 120 { STEP / 2 } else { STEP };
+            next = align(next, wl.latest_feedback(), period, lead.min(period - 900_000));
+        }
+        let effect = if wheel.is_some() { -1 } else { current.map(i32::from).unwrap_or(-2) };
+        if let Some(view) = &presenter {
+            let step = now_ns();
+            let mut times = crate::hdr::FrameTimes::default();
+            let solar = accelerated && wheel.is_none();
+            subframes += u64::from(solar && fraction > 0.);
+            wl.feedback(frames, effect, fraction > 0., now, hz);
+            let result = if solar && view.native(width) {
+                view.resolve(&mut times, |image, dst, done| unsafe {
+                    elemental_resolve_to(sim.0, image.as_raw(), dst.as_raw(), done.as_raw(), peak, white, fraction)
+                })
+            } else {
+                let direct = if solar {
+                    let raw = unsafe { elemental_image(sim.0, peak, white, view.hdr, fraction) };
+                    Some((Image::from_raw(raw), width))
+                } else {
+                    None
+                };
+                view.present(&mut times, direct, |dst| match &wheel {
+                    Some(w) => w.draw(dst.cast(), view.hdr, peak, white, now),
+                    None => unsafe { elemental_hdr(sim.0, dst, peak, white) },
+                })
+            };
+            let finish = now_ns();
+            if let Some(file) = trace.as_mut() {
+                let _ = writeln!(
+                    file,
+                    "{frames},{effect},{},{now},{step},{},{},{},{finish},{hz}",
+                    u8::from(fraction > 0.),
+                    times.requested,
+                    times.acquired,
+                    times.submitted
+                );
+            }
+            if let Err(e) = result {
                 eprintln!("spell-overlay: {e}, falling back to SDR");
-                hdr.take();
+                presenter.take();
                 wl.hide();
                 active = false;
+                cadence = pacing::Cadence::default();
                 use_gpu = None;
                 continue;
             }
+            if solar && target == 120 && forced.is_none() && cadence.observe(finish.saturating_sub(now), wl.presentation_lag(finish), &mut next, &mut midpoint)
+            {
+                rate_changes += 1;
+                telemetry = true;
+            }
         } else {
-            wl.present(|buf| {
+            if !wl.present(frames, effect, now, |buf| {
                 buf.len() >= 1280 * 720 * 4
                     && match &wheel {
                         Some(w) => w.draw(buf.as_mut_ptr().cast(), false, peak, white, now),
                         None => unsafe { elemental_present(sim.0, buf.as_mut_ptr()) },
                     }
-            })?;
+            })? {
+                // All three wl_shm images are owned by the compositor.
+                continue;
+            }
         }
         frames += 1;
     }

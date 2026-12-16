@@ -1,0 +1,45 @@
+#version 450
+#include "common.glsl"
+#include "drops.glsl"
+#include "cloud.glsl"
+layout(local_size_x = 16, local_size_y = 8) in;
+// Water never uses smoke. Reuse its two optical targets to integrate a
+// damped height field at 120 Hz with no extra images or readback.
+layout(binding = 16, rgba16f) uniform image2D A;
+layout(binding = 18, rgba16f) uniform image2D B;
+vec2 at(ivec2 p) {
+    return cue.body[3].z != 1. ? imageLoad(A, p).xy : imageLoad(B, p).xy;
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    vec4 waveState = vec4(0.);
+    bool first = cue.body[3].z == 0.;
+    bool prediction = cue.body[3].z == 2.;
+    if (all(greaterThan(p, ivec2(0))) && all(lessThan(p, ivec2(int(sideLength) - 1)))) {
+        vec2 s = at(p);
+        float horizontal = at(p + ivec2(1, 0)).x + at(p - ivec2(1, 0)).x;
+        float vertical = at(p + ivec2(0, 1)).x + at(p - ivec2(0, 1)).x;
+        float diagonal = at(p + ivec2(1, 1)).x + at(p + ivec2(1, -1)).x + at(p + ivec2(-1, 1)).x +
+                         at(p + ivec2(-1, -1)).x;
+        float laplacian = ((horizontal + vertical) * 4. + diagonal - 20. * s.x) / 6.;
+        float splash = 0.;
+        if (first) {
+            uint n = uint(p.y) * sideLength + uint(p.x);
+            float spread =
+                float(impacts[n + 1] + impacts[n - 1] + impacts[n + sideLength] + impacts[n - sideLength]);
+            float kick = (float(impacts[n]) + .39 * spread) * (1. / 2048.);
+            splash = 1. - exp2(-kick);
+        }
+        vec2 q = (vec2(p) + .5 - .5 * float(sideLength)) * pitch;
+        float fade = fall(529., 606., length(q));
+        // The symmetric stencil uses c^2*dt^2/h^2 < 1/2. Lossy edges absorb
+        // crests before they reach the patch boundary.
+        float velocity = (.975 * s.y + .435 * laplacian - .62 * splash) * fade;
+        float height = clamp(.994 * s.x + velocity, -1.84, 1.84) * fade;
+        waveState = vec4(height, velocity, laplacian, splash);
+    }
+    if (first || prediction)
+        imageStore(B, p, waveState);
+    else
+        imageStore(A, p, waveState);
+}

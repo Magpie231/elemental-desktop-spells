@@ -2,6 +2,9 @@
 //! overlay layer, covering the output, with an empty input region so every
 //! click and key goes to whatever is underneath.
 
+mod color;
+mod timing;
+pub use color::Luminance;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use smithay_client_toolkit::shm::{
     slot::{Buffer, SlotPool},
@@ -37,6 +40,7 @@ struct State {
     configured: Option<(u32, u32)>,
     closed: bool,
     shm: Shm,
+    timing: Option<timing::Timing>,
 }
 
 pub struct Wl {
@@ -47,6 +51,7 @@ pub struct Wl {
     compositor: CompositorState,
     layer_shell: LayerShell,
     hero: String,
+    color_manager: Option<color::WpColorManagerV1>,
     viewporter: Option<WpViewporter>,
     viewport: Option<WpViewport>,
     buffers: Vec<Buffer>,
@@ -60,6 +65,7 @@ pub struct HeroInfo {
     pub w: u32,
     pub h: u32,
     pub scale: i32,
+    pub refresh_mhz: i32,
 }
 
 impl Wl {
@@ -70,8 +76,29 @@ impl Wl {
         let compositor = CompositorState::bind(&globals, &qh).map_err(|e| format!("wl_compositor: {e}"))?;
         let layer_shell = LayerShell::bind(&globals, &qh).map_err(|e| format!("zwlr_layer_shell_v1 is not offered by this compositor: {e}"))?;
         let viewporter = globals.bind(&qh, 1..=1, ()).ok();
+        let color_manager = globals.bind(&qh, 1..=1, ()).ok();
         let shm = Shm::bind(&globals, &qh).map_err(|e| format!("wl_shm: {e}"))?;
+        let stream = if let Some(path) = std::env::var_os("SPELL_PRESENT_TIMINGS") {
+            use std::io::Write;
+            let mut stream = std::fs::File::create(path).map_err(|e| e.to_string())?;
+            writeln!(stream, "frame,spell,half,begin_ns,result,presented_ns,refresh_ns,clock_id,hz").map_err(|e| e.to_string())?;
+            Some(stream)
+        } else {
+            None
+        };
+        let timing = match globals.bind(&qh, 1..=1, ()) {
+            Ok(protocol) => Some(timing::Timing {
+                protocol,
+                stream,
+                clock: None,
+                last: None,
+                lag: 0,
+            }),
+            Err(e) if stream.is_some() => return Err(format!("wp_presentation: {e}")),
+            Err(_) => None,
+        };
         let mut state = State {
+            timing,
             shm,
             registry: RegistryState::new(&globals),
             outputs: OutputState::new(&globals, &qh),
@@ -90,6 +117,7 @@ impl Wl {
             compositor,
             layer_shell,
             hero: hero.to_string(),
+            color_manager,
             layer: None,
             viewporter,
             viewport: None,
@@ -113,6 +141,7 @@ impl Wl {
                 w: w as u32,
                 h: h as u32,
                 scale: info.scale_factor,
+                refresh_mhz: mode.refresh_rate,
             };
             let named = info.name.as_deref() == Some(self.hero.as_str());
             let better = match &best {
@@ -256,7 +285,7 @@ impl Wl {
         Ok(info)
     }
 
-    pub fn present(&mut self, draw: impl FnOnce(&mut [u8]) -> bool) -> Result<(), String> {
+    pub fn present(&mut self, number: u64, spell: i32, begin: u64, draw: impl FnOnce(&mut [u8]) -> bool) -> Result<bool, String> {
         let layer = self.layer.as_ref().ok_or("layer hidden")?;
         let pool = self.pool.as_mut().ok_or("no buffer pool")?;
         let (w, h) = self.state.configured.unwrap();
@@ -272,11 +301,12 @@ impl Wl {
                 }
                 layer.wl_surface().damage_buffer(0, 0, 1280, 720);
                 buf.attach_to(layer.wl_surface()).map_err(|e| e.to_string())?;
+                self.feedback(number, spell, false, begin, 60);
                 layer.commit();
                 self.conn.flush().map_err(|e| e.to_string())?;
-                break;
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
     }
 }

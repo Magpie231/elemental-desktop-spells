@@ -1,5 +1,9 @@
 # Assembly release checks · 0.2.1
 
+For the Solar preview use the [new test matrix, results and reel commands](../solar/README.md).
+The private KWin harness in this directory also exercises the new renderer.
+The measurements and release instructions below describe v0.2.1.
+
 The release combines the shared Pyre renderer, the committed gesture and
 audio work from the fire and wind branches, the mastered water audio and
 the new assembly treatments. The four audio banks serve five visual casts.

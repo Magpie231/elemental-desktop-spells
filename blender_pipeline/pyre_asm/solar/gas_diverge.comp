@@ -1,0 +1,17 @@
+#version 450
+#include "gas.glsl"
+layout(binding = 19) uniform sampler3D drift;
+layout(binding = 7, rgba16f) writeonly uniform image3D pressure;
+
+// This backward divergence and the forward gradient in gas_project give
+// the six-neighbour Laplacian. Pressure absorbs the uniform grid spacing.
+void main() {
+    ivec3 p = ivec3(gl_GlobalInvocationID), n = imageSize(pressure);
+    if (any(greaterThanEqual(p, n))) return;
+    vec4 s = texelFetch(drift, p, 0);
+    float west = texelFetch(drift, max(p - X, ivec3(0)), 0).x;
+    float north = texelFetch(drift, max(p - Y, ivec3(0)), 0).y;
+    float front = texelFetch(drift, max(p - Z, ivec3(0)), 0).z;
+    float divergence = s.x - west + s.y - north + s.z - front;
+    imageStore(pressure, p, vec4(s.w, divergence, 0., 0.));
+}

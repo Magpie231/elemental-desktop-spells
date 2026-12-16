@@ -1,0 +1,238 @@
+#version 450
+#include "canvas.glsl"
+#include "sky.glsl"
+
+const vec3 ice = vec3(.082, 1.1, 2.85);
+const vec3 amethyst = vec3(.66, .081, 1.54);
+const vec3 brass = vec3(2.67, 1.22, .27);
+const vec3 bone = vec3(2.1, 2.55, 3.0);
+
+float engraving(vec2 p, float radius) {
+    float r = length(p);
+    // The radius is the sum of straight facets on an eight-pointed rose.
+    return r - radius * .9238795 / cos(mod(polar(p) + PI * .125, PI * .25) - PI * .125);
+}
+float starpoint(vec2 d, float w) {
+    return bell((abs(d.x) * .36 + abs(d.y)) / w) + bell((abs(d.x) + abs(d.y) * .25) / w);
+}
+vec3 astrolabe(vec2 q, float t) {
+    float a = polar(q), r = length(q);
+    float spin = t * .0067 + .47 * ramp(47., 87., t);
+    float radius = 264. * (.67 + .33 * ramp(0., 25., t) - .28 * ramp(65., 97., t));
+    float k = radius / 264.;
+    float x = r - radius;
+    if (abs(x) > 103.) return vec3(0.);
+    float base = a + spin;
+    float dial = arc(base, 8., .429);
+    float base2 = a - .012 * t;
+    float local = mod(base + PI / 8., PI / 4.) - PI / 8.;
+    vec2 axis0 = unit(local) * r - vec2(radius, 0.);
+    float band = arc(base2, 16., .41);
+    float clock =
+        line(x, 1.07) * dial + line(x + 3.9, .47) * dial + line(x - 15., .69) * arc(base, 8., .265);
+    float j = fract(base * 192. / TAU + .5);
+    float d = abs(j - .5) * r * TAU / 192.;
+    float major = abs(fract(base * 48. / TAU + .5) - .5);
+    float length0 = mix(2.1, 6.6, fall(.0, .13, major));
+    clock += line(d, .69) * fall(length0 - .5, length0 + .5, abs(x + 12.)) * dial;
+    float rhomb = abs(axis0.x - 3.) * .49 + abs(axis0.y);
+    clock += line(rhomb - 14., 1.11) + .72 * line(rhomb - 8., .72);
+    clock += line(axis0.y, .87) * bell((axis0.x - 25.) / 28.);
+    clock += .66 * line(abs(axis0.y) - (.76 * axis0.x + 18.), .88) * fall(0., 17., abs(axis0.x));
+    float jewels = line(length(axis0 - vec2(2., 0.)) - 3.8, .82);
+    clock += .84 * line(engraving(turn(q, -spin), radius * .91), .73);
+    clock += .69 * line(engraving(turn(q, spin + PI / 8.), radius * .91), .53);
+    float rosette = radius * .806 + 20. * cos(8. * base2);
+    float lobe = line(r - rosette, .79) * .58;
+    float inner = line(x + 24. * k, .93) * band + .65 * line(x + 32. * k, .54) * arc(base2, 32., .33);
+    float blade = abs(fract(base2 * 32. / TAU + .5) - .5) * r * TAU / 32.;
+    inner += .47 * line(blade - abs(x + 26.) * .61, .72) * fall(6., 12., abs(x + 26.));
+    float azimuth = .52 + .48 * cos(3. * a + .091 * t);
+    float shine = starpoint(axis0 - vec2(2., 0.), 1.64) * (.71 + .29 * sin(7. * a + .14 * t));
+    return brass * (clock * (.32 + .44 * azimuth) + .53 * lobe) + ice * (inner * .57 + jewels) +
+           bone * shine;
+}
+float angularSpeed(float r) {
+    return 5.24 * pow(48. / max(42., r), 1.5);
+}
+// An inclined torus seen across a black sphere. Bend its far annuli over
+// the top of the umbra and return a much fainter secondary image beneath.
+// This is a screen-space optical model, not a geodesic integrator.
+vec3 farSide(vec2 q, float t) {
+    float time = t * .023;
+    vec2 p = turn(q, -.38 + .13 * sin(time * 2.));
+    float size = (.56 + .44 * ramp(4., 26., t)) * fall(51., 82., t);
+    p /= max(.38, size);
+    float r = length(p);
+    vec2 ray = safeUnit(p);
+    vec2 bend = turn(p, .27 - 3.11 * exp2(-r * .011) + time * .26);
+    bend -= safeUnit(bend) * (1764. / max(29., r));
+    float warp = folds(bend * .016, time);
+    vec2 sheet = turn(bend, -.42 * warp - .11 * time);
+    float l = folds(sheet * .041, time * .74);
+    float k = folds(sheet * .079 + .71 * l, time);
+    vec3 g = stars(bend / 15., time, .68) + .44 * stars((bend + .34 * q) / 8., time * .7, .42);
+    float arms = sin(polar(bend) * 3. + .063 * r + t * .041 + warp);
+    float gas = sat(.31 + .33 * l + .22 * k + .31 * arms);
+    vec3 c = mix(vec3(.016, .053, .29), amethyst, sat(.43 + .57 * warp)) * gas * gas;
+    float dust = folds(bend * .142 + .58 * k, time * 1.3);
+    float plume = pow(sat(.44 + .33 * l + .21 * k + .29 * dust), 4.);
+    c = c * (.33 + .48 * plume) + .014 * gas * ice + g + amethyst * .29 * plume;
+    c *= ramp(39., 65., r);
+    if (r < 206.) {
+        float distance0 = r - 40.9;
+        // Doppler-inspired separation of the two limbs. Different orbital
+        // speeds shear every strand, avoiding a rigid spinning texture.
+        float blue = sat(.55 + .009 * p.x + .18 * warp);
+        vec3 disk = mix(vec3(3.38, .72, .078), vec3(.18, 1.54, 4.), blue);
+        float arcT = angularSpeed(r) * time;
+        vec2 fil = turn(ray, arcT);
+        float belts = folds(fil * 3.6 + vec2(.12 * r, .043 * r), time);
+        float offset = distance0 - 5.3 + 1.82 * belts;
+        float occult = fall(-7., 6., distance0);
+        float crown = pow(sat(.57 + .36 * belts + .16 * warp), 3.);
+        c += disk * (line(distance0, .84) * .79 + edge(distance0 / 3.9) * (.11 + .43 * crown));
+        c += mix(amethyst, disk, .41) * (.14 + .47 * crown) * bell(offset / 9.) * sat(.58 - ray.y * .58);
+        c += bone * line(offset - 2.88 + .33 * k, .96) * (.019 + .43 * crown);
+        float lens = 33. * bell(p.x / 46.);
+        float upper = p.y + lens;
+        float lower = p.y - .48 * lens;
+        // The foreground of the disc crosses the shadow. The primary and
+        // secondary far images are occulted by the same central body.
+        for (int i = 0; i < 3; i++) {
+            float y = i == 0 ? p.y : i == 1 ? upper : lower;
+            vec2 v = vec2(p.x, y * (i == 0 ? 6.9 : 5.42));
+            float d = length(v);
+            float intensity = fall(72., 185., d) * ramp(37., 53., d);
+            if (i == 0)
+                intensity *= ramp(-3.7, 3.7, y);
+            else
+                intensity *= ramp(-3.7, 3.7, i == 1 ? -y : y) * (1. - occult) * (i == 1 ? 1. : .38);
+            if (intensity < .001) continue;
+            // The foreshortened disc can span several strands per pixel
+            // along its minor axis. Filter just that footprint.
+            float sum = 0.;
+            float spec = 0.;
+            float footprint = px * (i == 0 ? 6.9 : 5.42) / max(.38, size);
+            int samples = footprint > 4. ? 4 : 2;
+            for (int j = 0; j < samples; j++) {
+                float sub = (float(j) + .5) / float(samples) - .5;
+                vec2 pos = v + vec2(0., sub * footprint);
+                float dr = length(pos);
+                vec2 f = turn(safeUnit(pos), angularSpeed(dr) * time);
+                vec4 st = noise3(f * 6.7 + vec2(.054 * dr, .097 * dr), time);
+                float streak = sin(.63 * dr + 2.23 * st.x + 1.93 * f.y);
+                float hot = sat(.49 + .36 * st.y + .29 * st.w + .34 * streak);
+                float mass = .072 + .49 * hot * hot + 1.17 * fourth(hot) + .28 * bell((dr - 56.) / 5.);
+                sum += mass;
+                spec += mass * sq(hot);
+            }
+            vec3 band = (disk * sum + (bone - disk) * (.49 * spec)) / float(samples);
+            c = c * (1. - .44 * intensity) + band * intensity * (.27 + .59 * blue);
+        }
+    }
+    return c + vec3(.0002, .0007, .004);
+}
+// The glyph remembers the real gesture, including the crossing of the 8.
+// Narrow bands of silver and gold change width with the angle of the nib.
+vec3 calligraphy(vec2 p, float t) {
+    vec4 m = textureLod(lighting, p / canvas, 0.);
+    if (m.x <= .0 || m.w > 126.) return vec3(0.);
+    // Discard the outer bilinear fringe of the sparse stroke.
+    float r = 28. - m.x;
+    float taper = fall(15., 24., r) * fall(82., 126., m.w) * fall(.0, 19., t);
+    float pulse = .5 + .5 * sin(m.w * .49 - tick * .094);
+    float speed = bell((m.w - 6.52 * t) / 4.7);
+    float width = .89 + 1.24 * sq(m.z) + .56 * pulse;
+    float along = sin(m.w * .21 + .14 * tick);
+    float side = m.y + 1.86 * cos(m.w * .29 + tick * .13);
+    vec3 filament = brass * (.14 + .48 * pulse + 1.47 * speed) * line(r, width);
+    float flute = side - 8.3 * along;
+    float fine = line(flute, .79) + .48 * line(flute + 3., .53) + .49 * line(m.y + 6. * along, .82);
+    vec3 shadow = ice * sat(.34 + .63 * pulse + .28 * speed) * fine * fall(9., 14., r);
+    vec3 bloom = amethyst * (.18 * bell(r / 9.) + .49 * speed * bell(r / 11.));
+    bloom += bone * .18 * speed * bell(r / 5.2);
+    return (filament + shadow + bloom) * taper;
+}
+
+vec4 paint(vec2 p) {
+    float t = max(age, 0.);
+    vec2 q = p - center;
+    float r = length(q);
+    float z = tick * .026;
+    vec4 n = noise3((p + vec2(.6, -2.1) * tick) * .028, z);
+    vec4 s = field(p + 3.1 * n.yz);
+    float opening = ramp(0., 16., t) * fall(47., 76., t);
+    float seal = ramp(0., 17., t) * fall(53., 96., t);
+    float u = q.y / 218.;
+    float aperture = sat(1. - u * u);
+    float tremor = 12. * sin(u * 8. - t * .18) + 4. * sin(32. * u + t * .24);
+    float separation = aperture * (123. * opening + 4.);
+    float tear = abs(q.x - aperture * tremor) - separation;
+    float face = fall(-1., 2., tear) * fall(.94, 1., abs(u)) * ramp(0., .21, opening);
+    float clip = 1. - face;
+    vec3 c = vec3(0.);
+    float alpha = 0.;
+    if (s.z + s.w > .002) {
+        float f = folds((p - .37 * s.xy) * .052 + .61 * n.xy, z);
+        float plasma = max(0., s.z * (.73 + .29 * f + .16 * n.y));
+        float smoke = s.w * sat(.73 + .42 * f);
+        vec3 vapour = vec3(.25, .029, .66) * (.22 + .21 * n.w + .16 * f) * smoke;
+        float q0 = min(2.47, plasma);
+        c = clip * (vapour + amethyst * (.17 * sq(q0)) + ice * (.052 * fourth(q0)) +
+                    bone * .00034 * sq(fourth(q0)));
+        alpha = sat(.56 * smoke + .28 * q0) * clip;
+    }
+    if (t < 24.) {
+        // As the lips part, pull the two loops towards the empty centre.
+        vec2 pull = turn(q * (1. + .021 * t), -.067 * t * edge(r / 142.));
+        c += calligraphy(center + pull, t) * clip;
+        if (held) {
+            vec2 nib = p - pointer - motion * fract(tick);
+            c += brass * (1.42 * starpoint(turn(nib, tick * .056), 2.) + .14 * bell(length(nib) / 16.));
+        }
+    }
+    if (seal > 0.) {
+        // A thin dark-metal backing keeps the fine gold divisions distinct
+        // even against white pages. The inner bevel catches moving sky light.
+        float outer = 264. * (.67 + .33 * ramp(0., 25., t) - .28 * ramp(65., 97., t));
+        float border = r - outer;
+        float metal = fall(.0, 7., abs(border + 9.) - 14.) * .67 + .21 * bell((border + 26.) / 26.);
+        float glint = sat(.41 + .49 * cos(4. * polar(q) + t * .11) + .23 * n.w);
+        c += seal * vec3(.074, .027, .012) * glint * metal;
+        c += brass * seal * glint * .21 * line(border + 19., .64);
+        alpha = max(alpha, seal * metal);
+        c += astrolabe(q, t) * seal * mix(1., .58, face);
+        c += amethyst * .048 * seal * bell((r - 223.) / 63.);
+        if (face > 0.) c += farSide(q, t) * face;
+        alpha = max(alpha, face * .97);
+        float f = opening * ramp(0., .24, aperture);
+        if (f > 0. && abs(tear) < 104.) {
+            float stream = folds(vec2(tear * .031, u * 11. - .074 * t), z);
+            float blade = tear + 3.1 * stream + 1.46 * n.z;
+            vec3 electrical = mix(ice, amethyst, sat(.44 + .31 * sin(8. * u + .18 * t) + .27 * n.y));
+            c += f * (bone * line(blade, 1.51) * 2. +
+                      electrical * (1.39 * edge(blade / 4.1) + .22 * edge(blade / 20.)));
+            // Independent, continuously moving branches peel from the two lips.
+            for (int i = 0; i < 4; i++) {
+                float j = float(i);
+                float k = folds(vec2(u * 15. + j * 41., sign(q.x) * 13. + t * .135), z);
+                float path = tear - (9. + j * 6.) * k - 18. * sin(12. * u + j + .1 * t);
+                float weight = sat(.62 + .6 * sin(7. * u + j * 1.62 + t * .21));
+                c += ice * f * sq(weight) * (.52 * line(path, .88) + .11 * bell(path / 3.8));
+            }
+        }
+        // Re-inscribe both lobes of the original gesture. Parametric x(y)
+        // follows the same vertical eight as the daemon and player.
+        float y = q.y / 192.;
+        if (abs(y) < 1.) {
+            float eight = abs(q.x) - 220. * abs(y) * sqrt(1. - y * y);
+            float speed = .55 + .45 * cos(10. * y - t * .14 * sign(q.x));
+            c += mix(ice, brass, speed) * seal * (.33 + 1.22 * speed) * line(eight, .92 + .86 * abs(y)) *
+                 (1. - face * fall(84., 132., r));
+        }
+        float pulse = bell((t - 13.) / 4.8) + .61 * bell((t - 70.) / 5.);
+        c += bone * pulse * (.11 * bell(r / 69.) + 1.72 * line(q.y, 1.19) * bell(q.x / 144.));
+    }
+    return vec4(c, alpha);
+}

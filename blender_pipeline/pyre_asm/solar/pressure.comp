@@ -1,0 +1,57 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 22, r32f) uniform image2D p0;
+layout(binding = 23, r32f) uniform image2D p1;
+layout(binding = 24, r32f) readonly uniform image2D divergence;
+
+// Four Jacobi steps per dispatch. A 16x16 output tile needs a three-cell
+// apron after step one. Shrink it by a cell per step so no invocation needs
+// a neighbour from a different workgroup. Two 22x22 arrays use 3872 B of LDS.
+shared float layers[2][484];
+
+bool interior(ivec2 p) {
+    return all(greaterThan(p, ivec2(0))) && all(lessThan(p, imageSize(p0) - 1));
+}
+float at(ivec2 p) {
+    return cue.body[0].w == 0. ? imageLoad(p0, p).x : imageLoad(p1, p).x;
+}
+float initial(ivec2 p) {
+    if (!interior(p)) return 0.;
+    float x = at(p - ivec2(1, 0)) + at(p + ivec2(1, 0));
+    float y = at(p - ivec2(0, 1)) + at(p + ivec2(0, 1));
+    return .25 * (x + y - imageLoad(divergence, p).x);
+}
+float update(ivec2 p, int i, int src) {
+    if (!interior(p)) return 0.;
+    float x = layers[src][i - 1] + layers[src][i + 1];
+    float y = layers[src][i - 22] + layers[src][i + 22];
+    return .25 * (x + y - imageLoad(divergence, p).x);
+}
+void innerStep(ivec2 origin, int size, int apron, int src) {
+    for (int j = int(gl_LocalInvocationIndex); j < size * size; j += 256) {
+        ivec2 u = ivec2(j % size, j / size) + apron;
+        int i = u.y * 22 + u.x;
+        layers[1 - src][i] = update(origin + u, i, src);
+    }
+}
+void main() {
+    ivec2 origin = ivec2(gl_WorkGroupID.xy) * 16 - 3;
+    for (int j = int(gl_LocalInvocationIndex); j < 484; j += 256)
+        layers[0][j] = initial(origin + ivec2(j % 22, j / 22));
+    barrier();
+    innerStep(origin, 20, 1, 0);
+    barrier();
+    innerStep(origin, 18, 2, 1);
+    barrier();
+
+    // Even invocations outside a partial bottom tile must hit every barrier.
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(p0)))) return;
+    ivec2 u = ivec2(gl_LocalInvocationID.xy) + 3;
+    float value = update(p, u.y * 22 + u.x, 0);
+    if (cue.body[0].w == 0.)
+        imageStore(p1, p, vec4(value));
+    else
+        imageStore(p0, p, vec4(value));
+}

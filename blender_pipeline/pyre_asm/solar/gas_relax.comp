@@ -1,0 +1,17 @@
+#version 450
+#include "gas.glsl"
+layout(binding = 7, rgba16f) readonly uniform image3D src;
+layout(binding = 10, rgba16f) writeonly uniform image3D dst;
+
+void main() {
+    ivec3 p = ivec3(gl_GlobalInvocationID), n = imageSize(src);
+    if (any(greaterThanEqual(p, n))) return;
+    vec3 s = imageLoad(src, p).xyz;
+    float sum = imageLoad(src, max(p - X, ivec3(0))).x + imageLoad(src, min(p + X, n - 1)).x +
+                imageLoad(src, max(p - Y, ivec3(0))).x + imageLoad(src, min(p + Y, n - 1)).x +
+                imageLoad(src, max(p - Z, ivec3(0))).x + imageLoad(src, min(p + Z, n - 1)).x;
+    // Weighted Jacobi with momentum. Keep the last pressure increment
+    // alongside pressure and divergence so no third image is needed.
+    float delta = ((sum - s.y) / 6. - s.x) * 1.38 + .65 * s.z;
+    imageStore(dst, p, vec4(s.x + delta, s.y, delta, 0.));
+}
