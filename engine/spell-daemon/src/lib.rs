@@ -4,6 +4,7 @@
 //! thin I/O layers around them.
 
 pub mod bridge;
+pub mod fire;
 pub mod fusion;
 pub mod gesture;
 pub mod inhibitor;

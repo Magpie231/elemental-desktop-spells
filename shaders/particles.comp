@@ -30,6 +30,8 @@ layout(push_constant) uniform Push {
     uint poolSize;
     float lifeScale;
     float sizeScale;
+    float radial;     // 0: tangential ring ejection (rift shards), 1: radial blast (cinders)
+    float spare;
 } pc;
 
 float hash(uint x) {
@@ -58,7 +60,9 @@ void main() {
         // Tangential ejection, alternating handedness, with some outward throw.
         float hand = hash(h + 2U) < 0.5 ? -1.0 : 1.0;
         vec2 tangent = vec2(-dir.y, dir.x) * hand;
-        q.vel = (tangent * (0.55 + 0.45 * hash(h + 3U)) + dir * (0.25 + 0.5 * hash(h + 4U))) * pc.speed;
+        vec2 ring = tangent * (0.55 + 0.45 * hash(h + 3U)) + dir * (0.25 + 0.5 * hash(h + 4U));
+        vec2 blast = dir * (0.15 + 0.85 * hash(h + 3U));
+        q.vel = mix(ring, blast, pc.radial) * pc.speed;
         q.age = 0.0;
         q.life = (0.45 + 0.75 * hash(h + 5U)) * pc.lifeScale;
         q.seed = hash(h + 6U);

@@ -67,8 +67,10 @@ void main()
 
     // Burn field: 0 at the seam, 1 at the left and right edges; cracks burn early.
     float field = m.a * 0.78 + m.g * 0.18 - m.r * 0.10;
-    float burn = smoothstep(0.0, 0.92, progress);
-    float front = mix(-0.14, 1.20, burn);
+    // Ease-out: the seam is already alight in the first frames and the front
+    // slows as it reaches the edges.
+    float burn = 1.0 - pow(max(1.0 - progress / 0.92, 0.0), 1.5);
+    float front = mix(-0.10, 1.20, burn);
     float behind = front - field;           // > 0 where the front has passed
 
     float reveal = smoothstep(0.0, 0.012, behind);

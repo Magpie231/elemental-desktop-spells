@@ -1,18 +1,20 @@
 //! Glue between the main loop and the realtime audio engine (`engine/audio`).
 
 use serde_json::Value;
+use spell_audio::mixer::Profile;
 use spell_audio::Engine;
-
-pub const SPELL_DIR: &str = "00_konsole_summon";
+use spell_ipc::{SPELL_DIRS, SPELL_FIRE, SPELL_KONSOLE_SUMMON};
 
 pub struct Sfx {
     engine: Engine,
 }
 
 impl Sfx {
+    /// Loads the stems of every spell; the engine's spell index is the `spell_id`.
     pub fn new(assets_dir: &std::path::Path, enabled: bool) -> Sfx {
+        let spells = [(SPELL_DIRS[SPELL_KONSOLE_SUMMON as usize], Profile::RIFT), (SPELL_DIRS[SPELL_FIRE as usize], Profile::FIRE)];
         Sfx {
-            engine: Engine::new(assets_dir, SPELL_DIR, enabled),
+            engine: Engine::new(assets_dir, &spells, enabled),
         }
     }
     /// Live pointer telemetry, called at the pointer sample rate.
@@ -20,15 +22,19 @@ impl Sfx {
         self.engine.pointer(speed_px_s, jerk_px_s3, x_norm, eligible);
     }
     pub fn preview(&mut self) {
-        self.engine.preview();
+        self.engine.preview(SPELL_KONSOLE_SUMMON as usize);
     }
-    /// Onset, sub, bed, the 0.18 s accent and the tail are all scheduled
-    /// inside the mixer from this one call, in output frames.
-    pub fn cast(&mut self, x_norm: f32, seed: u32, intensity: f32) {
-        self.engine.cast(x_norm, seed, intensity);
+    /// Onset, sub, bed, the accent and the tail are all scheduled inside the
+    /// spell's mixer from this one call, in output frames.
+    pub fn cast(&mut self, spell: u16, x_norm: f32, seed: u32, intensity: f32) {
+        self.engine.cast(spell as usize, x_norm, seed, intensity);
     }
-    pub fn cancel(&mut self) {
-        self.engine.cancel();
+    /// The flame trail's roar: on while the fire is being channelled.
+    pub fn channel(&mut self, spell: u16, on: bool) {
+        self.engine.channel(spell as usize, on);
+    }
+    pub fn cancel(&mut self, spell: u16) {
+        self.engine.cancel(spell as usize);
     }
     pub fn set_inhibited(&mut self, inhibited: bool) {
         self.engine.set_inhibited(inhibited);
@@ -36,7 +42,7 @@ impl Sfx {
     pub fn reload(&mut self) {
         self.engine.reload();
     }
-    pub fn status(&self) -> Value {
-        self.engine.status()
+    pub fn status(&self, spell: u16) -> Value {
+        self.engine.status(spell as usize)
     }
 }
